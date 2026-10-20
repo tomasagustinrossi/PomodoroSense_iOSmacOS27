@@ -162,6 +162,7 @@
 				"Lógica/Chips Posibilities/CurrencyTier.swift",
 				"Lógica/Isla Dinamica/PomodoroAttributes.swift",
 				"Lógica/Isla Dinamica/ToggleTimerIntent.swift",
+				"Lógica/Isla Dinamica/WidgetCommandDecision.swift",
 				"Lógica/Sesiones/JackpotPanel.swift",
 				"Lógica/Sesiones/MonthlyReport.swift",
 				"Lógica/Sesiones/PomodoroSessionRecord.swift",

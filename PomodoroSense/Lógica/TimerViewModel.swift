@@ -1238,7 +1238,7 @@ class TimerViewModel: ObservableObject {
 
         // Espejo: sólo consumimos comandos de Pomodoro. Los FREE_* los
         // procesa FreeModeViewModel.
-        let owned: Set<String> = ["TOGGLE", "SKIP", "STOP"]
+        let owned: Set<String> = ["TOGGLE", "PAUSE", "RESUME", "SKIP", "STOP"]
         guard owned.contains(command) else {
             #if DEBUG
             print("🔵 [Timer] Ignora comando ajeno: \(command)")
@@ -1258,6 +1258,8 @@ class TimerViewModel: ObservableObject {
         withAnimation(.spring(response: 0.3, dampingFraction: 0.82)) {
             switch command {
             case "TOGGLE": userToggleTimer()
+            case "PAUSE":  userPauseTimer()
+            case "RESUME": userResumeTimer()
             case "SKIP":   userSkipNext()
             case "STOP":   userStopAndReset()
             default:       break
@@ -1583,6 +1585,39 @@ class TimerViewModel: ObservableObject {
         }
     }
 
+    /// Pausa explícita desde el widget/isla. Idempotente: si ya está pausado, no hace nada.
+    /// Esto es lo que evita la desincronización cuando la isla y la app difieren.
+    func userPauseTimer() {
+        if isMirror {
+            // El Mirror no tiene estado propio del timer: delega al Master.
+            // El toggle es indistinto porque el Master es la fuente de verdad.
+            syncEngine?.sendMirrorCommand(.toggleTimer)
+            return
+        }
+        guard WidgetCommandDecision.shouldPause(
+            isRunning: isRunning,
+            isMirror: isMirror,
+            isPresetFinished: isPresetFinished
+        ) else { return }
+        toggleTimer()
+    }
+
+    /// Reanuda explícitamente desde el widget/isla. Idempotente: si ya está corriendo,
+    /// no hace nada.
+    func userResumeTimer() {
+        if isMirror {
+            syncEngine?.sendMirrorCommand(.toggleTimer)
+            return
+        }
+        guard WidgetCommandDecision.shouldResume(
+            isRunning: isRunning,
+            isActive: isActive,
+            isMirror: isMirror,
+            isPresetFinished: isPresetFinished
+        ) else { return }
+        toggleTimer()
+    }
+    
     func userStartNewSession(with config: PomodoroConfigDTO) {
         if isMirror {
             Task { await self.unlinkAndLoad(config, autoStart: true) }
