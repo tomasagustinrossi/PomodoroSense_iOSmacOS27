@@ -22,7 +22,7 @@ final class FreeModeViewModel: NSObject, ObservableObject {
 
     private let sessionsKey = "freeMode.sessions"
     private let defaults: UserDefaults
-    private static let minSessionDuration: TimeInterval = 5 * 60
+    private static let minSessionDuration: TimeInterval = 1 * 60
 
 #if os(iOS) && canImport(ActivityKit)
 private var currentActivityId: String?
@@ -110,14 +110,17 @@ private var localCommandObserver: NSObjectProtocol?
             resetTimerState()
             return nil
         }
+        
+        // 1. Capturamos el tiempo real del cronómetro (lo que ve el usuario)
+        let finalDuration = elapsed
         let endedAt = Date()
-        let duration = endedAt.timeIntervalSince(startedAt)
 
         resetTimerState()
 
-        guard duration >= Self.minSessionDuration else { return nil }
+        guard finalDuration >= Self.minSessionDuration else { return nil }
 
-        let session = FreeModeSession(startedAt: startedAt, endedAt: endedAt)
+        // 2. Usamos finalDuration en lugar de calcular la diferencia de fechas
+        let session = FreeModeSession(startedAt: startedAt, endedAt: endedAt, duration: finalDuration)
         sessions.insert(session, at: 0)
         persistSessions()
         return session

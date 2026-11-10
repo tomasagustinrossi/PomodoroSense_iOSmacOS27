@@ -5,7 +5,7 @@
 
 import Foundation
 
-enum SavedPresetsFocus: Hashable, CaseIterable {
+nonisolated enum SavedPresetsFocus: Hashable, CaseIterable {
     case presetList
     case navSearch
     case navStats
@@ -19,7 +19,7 @@ enum SavedPresetsFocus: Hashable, CaseIterable {
     ]
 }
 
-enum SavedPresetsEnterAction: Equatable {
+nonisolated enum SavedPresetsEnterAction: Equatable {
     case toggleSearch
     case showStats
     case showSync
@@ -29,13 +29,13 @@ enum SavedPresetsEnterAction: Equatable {
     case startSelectedPreset
 }
 
-enum SavedPresetsSpaceAction: Equatable {
+nonisolated enum SavedPresetsSpaceAction: Equatable {
     case toggleTimer
     case startSelectedPreset
     case none
 }
 
-enum SavedPresetsKeyboard {
+nonisolated enum SavedPresetsKeyboard {
 
     static func cycle(
         from current: SavedPresetsFocus?,

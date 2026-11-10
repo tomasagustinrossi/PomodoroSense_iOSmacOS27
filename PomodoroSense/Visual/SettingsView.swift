@@ -1,3 +1,4 @@
+
 //
 //  PomodoroSettingsView.swift
 //  PomodoroSense
@@ -6,6 +7,7 @@
 import SwiftUI
 
 // MARK: - Modelos de Dominio
+// (Se mantienen tus enums AudioPreset y BrainwaveFreq)
 
 enum AudioPreset: String, CaseIterable {
     case custom = "NONE (CUSTOM)"
@@ -27,26 +29,6 @@ private var settingsBlockSpacing: CGFloat {
     #else
     return 20
     #endif
-}
-
-enum BackgroundNoise: String, CaseIterable {
-    case none = "NONE"
-    case brown = "BROWN NOISE"
-    case pink = "PINK NOISE"
-    case white = "WHITE NOISE"
-    case purple = "VIOLET NOISE"
-    case nature = "NATURE"
-
-    var backendId: Int {
-        switch self {
-        case .none: return 0
-        case .brown: return 1
-        case .pink: return 2
-        case .white: return 3
-        case .purple: return 4
-        case .nature: return 5
-        }
-    }
 }
 
 enum BrainwaveFreq: String, CaseIterable {
@@ -76,6 +58,8 @@ enum NumberField: Int, Hashable {
 // MARK: - Vista Principal
 
 struct PomodoroSettingsView: View {
+    
+    @ObservedObject private var store = SessionStore.shared
 
     // MARK: - Props inyectadas
     var onNavigate: ((AppScreen, PomodoroConfigDTO?) -> Void)?
@@ -90,7 +74,9 @@ struct PomodoroSettingsView: View {
 
     @State private var selectedPreset: AudioPreset
     @State private var selectedFreq: BrainwaveFreq
-    @State private var selectedNoise: AmbientSound
+    
+    // 🚀 CAMBIO: Ahora usamos SoundOption en lugar de AmbientSound
+    @State private var selectedSound: SoundOption
 
     @State private var isProgrammaticChange = false
 
@@ -98,19 +84,11 @@ struct PomodoroSettingsView: View {
     @State private var activeZone: TimerSetupZone = .name
     @FocusState private var isNameFocused: Bool
 
-    /// Draft del número que se está tipeando. Compartido por el padre:
-    /// el monitor NSEvent escribe acá y el `SettingRow` lo muestra.
-    /// Cuando no hay edición, es "".
     @State private var numberDraft: String = ""
-
-    /// Qué campo numérico está en modo edición ahora mismo, o `nil`.
     @State private var editingNumberField: NumberField? = nil
-
     @State private var showDiscardConfirm: Bool = false
     @State private var initialSnapshot: PomodoroConfigDTO? = nil
-    // Señales de shake por campo. Se incrementan desde el padre cuando
-    // un Enter no produjo cambios, disparando una micro-animación de
-    // "shake" horizontal en el `SettingRow` correspondiente.
+    
     @State private var focusShakeSignal: Int = 0
     @State private var breakShakeSignal: Int = 0
     @State private var sessionsShakeSignal: Int = 0
@@ -123,6 +101,11 @@ struct PomodoroSettingsView: View {
     let workBackground = Color(red: 0.11, green: 0.12, blue: 0.13)
     let workAccent = Color(red: 0.95, green: 0.77, blue: 0.62)
     let textDimmedWork = Color(red: 0.95, green: 0.77, blue: 0.62).opacity(0.4)
+    
+    // 🚀 Lista reactiva de sonidos
+    var availableSounds: [SoundOption] {
+        SoundOption.allAvailable(for: store.wallet)
+    }
 
     // MARK: - Init
 
@@ -143,12 +126,17 @@ struct PomodoroSettingsView: View {
 
         let initialPreset = AudioPreset.allCases
             .first(where: { $0.backendId == initialConfig?.audio.presetId }) ?? .custom
-        let initialNoise = AmbientSound.from(id: initialConfig?.audio.noiseId ?? 0)
         let initialFreq = BrainwaveFreq.allCases
             .first(where: { $0.backendId == initialConfig?.audio.freqId }) ?? .none
+        
+        // 🚀 Sanitizamos e inicializamos el SoundOption
+        let rawNoiseId = initialConfig?.audio.noiseId ?? 0
+        let safeNoiseId = SoundOption.sanitize(id: rawNoiseId, wallet: SessionStore.shared.wallet)
+        let initialSound = SoundOption.allAvailable(for: SessionStore.shared.wallet)
+            .first(where: { $0.id == safeNoiseId }) ?? .base(.none)
 
         _selectedPreset = State(initialValue: initialPreset)
-        _selectedNoise = State(initialValue: initialNoise)
+        _selectedSound = State(initialValue: initialSound)
         _selectedFreq = State(initialValue: initialFreq)
     }
 
@@ -179,7 +167,7 @@ struct PomodoroSettingsView: View {
         .onChange(of: selectedPreset) { _, newValue in
             applyPresetSideEffects(for: newValue)
         }
-        .onChange(of: selectedNoise) { _, _ in checkCustomState() }
+        .onChange(of: selectedSound) { _, _ in checkCustomState() }
         .onChange(of: selectedFreq) { _, _ in checkCustomState() }
         .alert("Discard changes?", isPresented: $showDiscardConfirm) {
             Button("Keep editing", role: .cancel) { }
@@ -236,22 +224,22 @@ struct PomodoroSettingsView: View {
                 }
                 .frame(maxWidth: 800)
                 #else
-                VStack(spacing: 24) { // <-- Reducido de 40 a 24
+                VStack(spacing: 24) {
                     timeSettingsBlock
                         .frame(maxWidth: 300)
-                        .padding(.horizontal, 20) // <-- Reducido de 30 a 20
+                        .padding(.horizontal, 20)
 
                     Divider()
                         .background(textDimmedWork.opacity(0.3))
-                        .padding(.horizontal, 30) // <-- Reducido de 40 a 30
+                        .padding(.horizontal, 30)
 
                     audioSettingsBlock
                         .frame(maxWidth: 300)
-                        .padding(.horizontal, 20) // <-- Reducido de 30 a 20
+                        .padding(.horizontal, 20)
                 }
                 #endif
             }
-            .padding(.bottom, 12) // <-- Reducido de 20 a 12
+            .padding(.bottom, 12)
             .frame(maxWidth: .infinity)
             .contentShape(Rectangle())
             .onTapGesture { dismissKeyboard() }
@@ -273,7 +261,7 @@ struct PomodoroSettingsView: View {
 
             TextField("UNTITLED PRESET", text: $presetName)
                 .textFieldStyle(.plain)
-                .font(.system(size: 15, weight: .light, design: .default)) // <-- Reducido de 16 a 15
+                .font(.system(size: 15, weight: .light, design: .default))
                 .tracking(3)
                 .foregroundColor(isNameFocused ? workAccent : .white)
                 .multilineTextAlignment(.center)
@@ -284,8 +272,8 @@ struct PomodoroSettingsView: View {
                     isNameFocused = false
                     activeZone = .focus
                 }
-                .padding(.vertical, 12) // <-- Reducido de 16 a 12
-                .padding(.horizontal, 16) // <-- Reducido de 20 a 16
+                .padding(.vertical, 12)
+                .padding(.horizontal, 16)
                 .background(Color.clear)
                 .overlay(
                     RoundedRectangle(cornerRadius: 12, style: .continuous)
@@ -298,16 +286,16 @@ struct PomodoroSettingsView: View {
                 .animation(.spring(response: 0.3, dampingFraction: 0.6), value: isNameFocused)
                 .frame(maxWidth: 350)
         }
-        .padding(.top, 12) // <-- Reducido de 20 a 12
+        .padding(.top, 12)
     }
 
     private var saveButton: some View {
         Button(action: saveConfiguration) {
             CustomFloppyIcon(color: workBackground)
                 #if os(iOS)
-                .frame(width: 60, height: 60) // <-- Solo iOS
+                .frame(width: 60, height: 60)
                 #else
-                .frame(width: 80, height: 80) // <-- Mac se queda igual
+                .frame(width: 80, height: 80)
                 #endif
                 .background(workAccent)
                 .clipShape(Circle())
@@ -327,9 +315,9 @@ struct PomodoroSettingsView: View {
         }
         .buttonStyle(.plain)
         #if os(iOS)
-        .padding(.bottom, 16) // <-- Solo iOS
+        .padding(.bottom, 16)
         #else
-        .padding(.bottom, 40) // <-- Mac se queda igual
+        .padding(.bottom, 40)
         #endif
         .accessibilityLabel("Save preset")
     }
@@ -395,15 +383,23 @@ struct PomodoroSettingsView: View {
                 onTapActivate: { activeZone = .preset }
             )
 
+            // 🚀 CAMBIO: Usamos availableSounds en lugar de AmbientSound.allCases
             CyclicPickerRow(
                 title: "SOUND",
-                selectedOption: $selectedNoise,
-                options: AmbientSound.allCases,
+                selectedOption: $selectedSound,
+                options: availableSounds,
                 accentColor: workAccent,
                 dimmedColor: textDimmedWork,
-                label: { $0.displayName },
+                label: { $0.name },
                 isActive: activeZone == .sound,
-                onTapActivate: { activeZone = .sound }
+                onTapActivate: { activeZone = .sound },
+                // 🚀 INYECTAMOS EL COLOR DEL TIER
+                glowColor: { option in
+                    if case .unlockable(let s) = option {
+                        return s.requiredTier?.tintColor
+                    }
+                    return nil // Los sonidos base no tienen glow
+                }
             )
 
             CyclicPickerRow(
@@ -439,9 +435,6 @@ struct PomodoroSettingsView: View {
     }
 
     private func syncFocusToZone(_ zone: TimerSetupZone) {
-        // Cambiar de zona cancela cualquier edición numérica en curso.
-        // Si había un draft, se descarta (no se commitea) para evitar
-        // sorpresas al navegar rápido.
         if editingNumberField != nil && numberField(for: zone) != editingNumberField {
             editingNumberField = nil
             numberDraft = ""
@@ -457,8 +450,6 @@ struct PomodoroSettingsView: View {
 
     private func activateZone(_ zone: TimerSetupZone) {
         #if os(iOS)
-        // Si veníamos editando otro campo numérico, commitearlo antes de
-        // cambiar de zona. En macOS el commit lo maneja el key monitor.
         if editingNumberField != nil, numberField(for: zone) != editingNumberField {
             _ = commitNumberEditing()
         }
@@ -468,9 +459,6 @@ struct PomodoroSettingsView: View {
 
         #if os(iOS)
         if let field = numberField(for: zone), editingNumberField != field {
-            // Bajar foco del nombre y abrir el campo numérico con el
-            // teclado. Draft vacío para que el placeholder muestre
-            // el valor actual sin tener que borrarlo a mano.
             isNameFocused = false
             numberDraft = ""
             editingNumberField = field
@@ -487,7 +475,7 @@ struct PomodoroSettingsView: View {
             sessions: sessions,
             audio: AudioConfigDTO(
                 presetId: selectedPreset.backendId,
-                noiseId: selectedNoise.rawValue,
+                noiseId: selectedSound.id, // 🚀 Usamos el ID del SoundOption
                 freqId: selectedFreq.backendId
             )
         )
@@ -497,9 +485,6 @@ struct PomodoroSettingsView: View {
 
     private func dismissKeyboard() {
         #if os(iOS)
-        // Tap fuera del campo = "terminé de escribir" → commitear.
-        // En macOS, Escape cancela y Enter commitea; el tap fuera
-        // nunca edita un número (no hay keyboard monitor activo).
         if editingNumberField != nil {
             _ = commitNumberEditing()
         }
@@ -526,7 +511,7 @@ struct PomodoroSettingsView: View {
             sessions: sessions,
             audio: AudioConfigDTO(
                 presetId: selectedPreset.backendId,
-                noiseId: selectedNoise.rawValue,
+                noiseId: selectedSound.id, // 🚀 Usamos el ID del SoundOption
                 freqId: selectedFreq.backendId
             )
         )
@@ -542,10 +527,10 @@ struct PomodoroSettingsView: View {
         isProgrammaticChange = true
         switch newValue {
         case .deepWork:
-            selectedNoise = .brown
+            selectedSound = .base(.brown) // 🚀 Ajustado a SoundOption
             selectedFreq = .gamma40
         case .creative:
-            selectedNoise = .pink
+            selectedSound = .base(.pink) // 🚀 Ajustado a SoundOption
             selectedFreq = .alpha10
         case .custom:
             break
@@ -556,8 +541,9 @@ struct PomodoroSettingsView: View {
     private func checkCustomState() {
         guard !isProgrammaticChange else { return }
 
-        let isDeepWork = (selectedNoise == .brown && selectedFreq == .gamma40)
-        let isCreative = (selectedNoise == .pink && selectedFreq == .alpha10)
+        // 🚀 Comparamos usando SoundOption
+        let isDeepWork = (selectedSound == .base(.brown) && selectedFreq == .gamma40)
+        let isCreative = (selectedSound == .base(.pink) && selectedFreq == .alpha10)
 
         isProgrammaticChange = true
         if isDeepWork {
@@ -604,10 +590,6 @@ struct PomodoroSettingsView: View {
         }
     }
 
-    /// Confirma el draft actual: parsea, clampea y escribe el valor.
-    /// Limpia `editingNumberField` y `numberDraft`.
-    /// Confirma el draft actual: parsea, clampea y escribe el valor.
-    /// Devuelve `true` si el valor NO cambió (para disparar el shake).
     @discardableResult
     private func commitNumberEditing() -> Bool {
         guard let field = editingNumberField else { return false }
@@ -638,7 +620,6 @@ struct PomodoroSettingsView: View {
             if editingNumberField == field {
                 let unchanged = commitNumberEditing()
                 if unchanged {
-                    // Enter sin cambios → shake sutil y avanzamos igual.
                     triggerShake(for: field)
                 }
                 activeZone = TimerSetupKeyboard.cycle(from: activeZone, forward: true)
@@ -661,8 +642,6 @@ struct PomodoroSettingsView: View {
     }
 
     private func handleArrow(offset: Int) {
-        // Si estamos editando el numérico de esta misma zona, las
-        // flechas mueven el valor en vivo (sobrescriben el draft).
         if let field = numberField(for: activeZone), editingNumberField == field {
             let current = Int(numberDraft) ?? value(for: field)
             let next = TimerSetupKeyboard.clampNumeric(
@@ -687,9 +666,10 @@ struct PomodoroSettingsView: View {
             selectedPreset = options[TimerSetupKeyboard.movePickerIndex(
                 current: idx, count: options.count, offset: offset)]
         case .sound:
-            let options = AmbientSound.allCases
-            let idx = options.firstIndex(of: selectedNoise) ?? 0
-            selectedNoise = options[TimerSetupKeyboard.movePickerIndex(
+            // 🚀 Cambiado para iterar sobre availableSounds
+            let options = availableSounds
+            let idx = options.firstIndex(of: selectedSound) ?? 0
+            selectedSound = options[TimerSetupKeyboard.movePickerIndex(
                 current: idx, count: options.count, offset: offset)]
         case .waves:
             let options = BrainwaveFreq.allCases
@@ -702,21 +682,17 @@ struct PomodoroSettingsView: View {
     }
 
     private func handleVerticalArrow(forward: Bool) {
-        // Igual que Tab: commitea el draft y mueve zona.
         commitNumberEditing()
         activeZone = TimerSetupKeyboard.cycle(from: activeZone, forward: forward)
     }
 
     private func handleEscape() {
-        // Escape cancela la edición en curso sin commitear.
         if editingNumberField != nil {
             editingNumberField = nil
             numberDraft = ""
             return
         }
 
-        // Fallback: si por algún motivo `initialSnapshot` no se seteó,
-        // lo calculamos ahora para no saltear la confirmación.
         let snapshot = initialSnapshot ?? currentConfigSnapshot()
 
         if isDirty(against: snapshot) {
@@ -736,6 +712,7 @@ struct PomodoroSettingsView: View {
     }
 
     #if os(macOS)
+    // ... (El resto de tu código de teclado se mantiene intacto) ...
     private func installKeyMonitor() {
         guard keyMonitor == nil else { return }
         keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
@@ -745,30 +722,23 @@ struct PomodoroSettingsView: View {
             let blocked: NSEvent.ModifierFlags = [.command, .option, .control]
             let hasBlocked = !mods.intersection(blocked).isEmpty
 
-            // ── Manejo prioritario: si la zona activa es numérica. ──
-            // Capturamos dígitos y backspace ACÁ para que el tipeo
-            // funcione sin necesidad de activar un TextField con foco.
             if let field = numberField(for: activeZone), !hasBlocked {
                 let chars = event.charactersIgnoringModifiers ?? ""
 
-                // Dígito 0-9
                 if chars.count == 1,
                    let scalar = chars.unicodeScalars.first,
                    CharacterSet.decimalDigits.contains(scalar) {
 
-                    // Arrancar edición si no estaba activa.
                     if editingNumberField != field {
                         editingNumberField = field
                         numberDraft = ""
                     }
-                    // Cap defensivo: no dejar crecer sin límite.
                     if numberDraft.count < 4 {
                         numberDraft.append(chars)
                     }
                     return nil
                 }
 
-                // Backspace (keyCode 51 = delete, 117 = forward delete)
                 if event.keyCode == 51 {
                     if editingNumberField == field {
                         if !numberDraft.isEmpty {
@@ -776,15 +746,10 @@ struct PomodoroSettingsView: View {
                         }
                         return nil
                     }
-                    // Si no estaba editando, no hacemos nada — que
-                    // pase el evento por si el usuario está en el name.
                     return event
                 }
             }
 
-            // ── Navegación y comandos. ──
-
-            // Tab / Shift+Tab
             if event.keyCode == 48 && !hasBlocked {
                 commitNumberEditing()
                 let forward = !mods.contains(.shift)
@@ -792,13 +757,11 @@ struct PomodoroSettingsView: View {
                 return nil
             }
 
-            // Return / Enter
             if (event.keyCode == 36 || event.keyCode == 76) && !hasBlocked {
                 handleEnterKey()
                 return nil
             }
 
-            // ← / →
             if event.keyCode == 123 && !hasBlocked {
                 handleArrow(offset: -1)
                 return nil
@@ -808,7 +771,6 @@ struct PomodoroSettingsView: View {
                 return nil
             }
 
-            // ↑ / ↓
             if event.keyCode == 126 && !hasBlocked {
                 handleVerticalArrow(forward: false)
                 return nil
@@ -818,7 +780,6 @@ struct PomodoroSettingsView: View {
                 return nil
             }
 
-            // Escape
             if event.keyCode == 53 && !hasBlocked {
                 handleEscape()
                 return nil
@@ -835,6 +796,7 @@ struct PomodoroSettingsView: View {
     #endif
 }
 
+// ... (El resto de las vistas: CustomFloppyIcon, ContinuousButtonStyle, SettingRow, y CyclicPickerRow se mantienen igual, salvo el cambio de CaseIterable en CyclicPickerRow) ...
 // MARK: - Diseño Vectorial de Disquete Puro
 
 struct CustomFloppyIcon: View {
@@ -1174,7 +1136,7 @@ struct SettingRow: View {
 
 // MARK: - Selector Cíclico
 
-struct CyclicPickerRow<T: Equatable & CaseIterable>: View {
+struct CyclicPickerRow<T: Equatable>: View {
     var title: String
     @Binding var selectedOption: T
     var options: [T]
@@ -1183,6 +1145,9 @@ struct CyclicPickerRow<T: Equatable & CaseIterable>: View {
     var label: (T) -> String = { String(describing: $0) }
     var isActive: Bool = false
     var onTapActivate: (() -> Void)? = nil
+    
+    // 🚀 NUEVO: Closure opcional para inyectar el color del Glow
+    var glowColor: ((T) -> Color?)? = nil
 
     // MARK: - Estilos dinámicos (Mac se mantiene, iOS se achica)
     private var titleFontSize: CGFloat {
@@ -1242,6 +1207,9 @@ struct CyclicPickerRow<T: Equatable & CaseIterable>: View {
     }
 
     var body: some View {
+        // Obtenemos el color del glow para la opción actual
+        let currentGlow = glowColor?(selectedOption)
+        
         HStack {
             Text(title)
                 .font(.system(size: titleFontSize, weight: .medium, design: .default))
@@ -1254,9 +1222,11 @@ struct CyclicPickerRow<T: Equatable & CaseIterable>: View {
                 Button(action: cycleLeft) {
                     Image(systemName: "chevron.left")
                         .font(.system(size: chevronFontSize, weight: .bold))
-                        .foregroundColor(accentColor)
+                        .foregroundColor(currentGlow ?? accentColor)
                         .padding(chevronPadding)
                         .contentShape(Rectangle())
+                        // 🚀 Glow sutil en la flecha
+                        .shadow(color: currentGlow?.opacity(0.6) ?? .clear, radius: 4)
                 }
                 .buttonStyle(.plain)
 
@@ -1268,13 +1238,17 @@ struct CyclicPickerRow<T: Equatable & CaseIterable>: View {
                     .lineLimit(1)
                     .minimumScaleFactor(0.8)
                     .animation(.easeInOut(duration: 0.2), value: label(selectedOption))
+                    // 🚀 Glow sutil en el texto
+                    .shadow(color: currentGlow?.opacity(0.6) ?? .clear, radius: 6)
 
                 Button(action: cycleRight) {
                     Image(systemName: "chevron.right")
                         .font(.system(size: chevronFontSize, weight: .bold))
-                        .foregroundColor(accentColor)
+                        .foregroundColor(currentGlow ?? accentColor)
                         .padding(chevronPadding)
                         .contentShape(Rectangle())
+                        // 🚀 Glow sutil en la flecha
+                        .shadow(color: currentGlow?.opacity(0.6) ?? .clear, radius: 4)
                 }
                 .buttonStyle(.plain)
             }
@@ -1283,6 +1257,7 @@ struct CyclicPickerRow<T: Equatable & CaseIterable>: View {
         .padding(.horizontal, paddingHorizontal)
         .background(
             RoundedRectangle(cornerRadius: 8)
+                // 🚀 BORDE: Solo se ilumina si la fila está activa (seleccionada), no por el glow
                 .stroke(isActive ? accentColor : Color.clear, lineWidth: 1.5)
         )
         .contentShape(Rectangle())

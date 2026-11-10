@@ -17,7 +17,7 @@
 import Foundation
 
 /// Zonas focusables del Timer Setup, en orden de ciclado.
-enum TimerSetupZone: Hashable, CaseIterable {
+nonisolated enum TimerSetupZone: Hashable, CaseIterable {
     case name
     case focus
     case breakTime
@@ -46,7 +46,7 @@ enum TimerSetupZone: Hashable, CaseIterable {
     }
 }
 
-enum TimerSetupKeyboard {
+nonisolated enum TimerSetupKeyboard {
 
     /// Ciclo Tab / Shift+Tab.
     static func cycle(from current: TimerSetupZone, forward: Bool) -> TimerSetupZone {

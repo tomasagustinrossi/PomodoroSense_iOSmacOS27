@@ -87,14 +87,48 @@ enum PomodoroLiveActivity {
     /// `freeMode: false` (por defecto) toca solo las de Pomodoro; `freeMode: true` solo las de Free Mode.
     /// Así un intent de Pomodoro nunca pisa la isla de Free Mode, ni al revés.
     static func updateAll(freeMode: Bool = false,
-                          _ transform: (inout PomodoroAttributes.ContentState) -> Void) async {
-        for activity in Activity<PomodoroAttributes>.activities
-        where activity.content.state.isFreeMode == freeMode {
-            var state = activity.content.state
-            transform(&state)
-            let content = ActivityContent(state: state, staleDate: nil)
-            await activity.update(content)
+                          _ transform: @escaping @Sendable (inout PomodoroAttributes.ContentState) -> Void) async {
+        await withCheckedContinuation { cont in
+            ProcessInfo.processInfo.performExpiringActivity(withReason: "LiveActivityUpdate") { expired in
+                guard !expired else { cont.resume(); return }
+                Task {
+                    for activity in Activity<PomodoroAttributes>.activities
+                    where activity.content.state.isFreeMode == freeMode {
+                        var state = activity.content.state
+                        transform(&state)
+                        await activity.update(ActivityContent(state: state, staleDate: nil))
+                    }
+                    cont.resume()
+                }
+            }
         }
+    }
+
+    /// Actualiza inmediatamente la isla del Pomodoro y devuelve la transición
+    /// explícita que la app debe aplicar. Si no hay isla, conserva la semántica
+    /// histórica de `toggle` para widgets que no muestran Live Activities.
+    static func updatePomodoroRunningState() async -> WidgetCommand {
+        guard let activity = Activity<PomodoroAttributes>.activities
+            .first(where: { !$0.content.state.isFreeMode }) else {
+            return .toggle
+        }
+
+        var state = activity.content.state.effective()   // ← parte del estado efectivo
+
+        if state.isRunning {
+            state.pausedSeconds = max(0, Int(ceil(state.targetDate.timeIntervalSinceNow)))
+            state.isRunning = false
+            state.scheduledPhases = nil                  // ← limpiar schedule
+            await activity.update(ActivityContent(state: state, staleDate: nil))
+            return .pause
+        }
+
+        state.targetDate = Date().addingTimeInterval(TimeInterval(state.pausedSeconds ?? 0))
+        state.pausedSeconds = nil
+        state.isRunning = true
+        state.scheduledPhases = nil                      // ← limpiar schedule
+        await activity.update(ActivityContent(state: state, staleDate: nil))
+        return .resume
     }
 
     /// `true` si Free Mode está corriendo según la isla, `false` si está pausado,
@@ -113,6 +147,9 @@ enum PomodoroLiveActivity {
 /// ⚠️ Los `rawValue` son el contrato con el ViewModel: no cambiarlos.
 enum WidgetCommand: String {
     case toggle     = "TOGGLE"
+    /// Comandos explícitos: idempotentes si el proceso de la app los recibe tarde o dos veces.
+    case pause      = "PAUSE"
+    case resume     = "RESUME"
     case skip       = "SKIP"
     case stop       = "STOP"
     case freeToggle = "FREE_TOGGLE"
@@ -170,22 +207,16 @@ struct ToggleTimerIntent: BaseTimerIntent {
 
     func perform() async throws -> some IntentResult {
         #if os(iOS)
-        // Actualizamos la Live Activity inmediatamente para que la UI responda al toque
-        await PomodoroLiveActivity.updateAll { state in
-            state.isRunning.toggle()
-
-            if !state.isRunning {
-                let remaining = max(0, Int(state.targetDate.timeIntervalSinceNow))
-                state.pausedSeconds = remaining
-            } else {
-                state.targetDate = Date().addingTimeInterval(TimeInterval(state.pausedSeconds ?? 0))
-                state.pausedSeconds = nil
-            }
-        }
+        // La isla decide una sola vez el estado de destino y comunica un comando
+        // explícito. Un toggle ciego puede invertir el timer si llega tarde tras
+        // reabrir la app o si se toca dos veces rápidamente.
+        let command = await PomodoroLiveActivity.updatePomodoroRunningState()
+        #else
+        let command: WidgetCommand = .toggle
         #endif
 
         await MainActor.run {
-            PomodoroWidgetBridge.send(.toggle)
+            PomodoroWidgetBridge.send(command)
         }
         return .result()
     }

@@ -54,107 +54,103 @@ final class SyncKeepAlive {
 
     private init() {}
 
-    /// Idempotente. `true` mientras haya una sesión de sync conectada o reconectando.
-    func setEnabled(_ enabled: Bool) {
-        #if os(iOS)
-        guard enabled != requested else { return }
-        requested = enabled
-        enabled ? start() : stop()
-        #endif
-    }
-
     #if os(iOS)
 
-    private func buildGraphIfNeeded() {
+    private func buildGraphIfNeeded() throws {
         guard !graphBuilt else { return }
 
-        let format = AVAudioFormat(standardFormatWithSampleRate: 44_100, channels: 1)!
-        let frames = AVAudioFrameCount(44_100)
-        guard let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: frames) else { return }
-        buffer.frameLength = frames
-        // Silencio explícito: no dependemos de que la memoria venga en cero.
-        if let channel = buffer.floatChannelData?[0] {
-            channel.update(repeating: 0, count: Int(frames))
+        // Formato estándar estéreo 44.1 kHz float.
+        guard let format = AVAudioFormat(standardFormatWithSampleRate: 44100, channels: 2) else {
+            print("⚠️ [SyncKeepAlive] No se pudo crear AVAudioFormat")
+            return
         }
 
         engine.attach(player)
-        do {
-            // iOS/macOS 27: `connect(_:to:format:)` quedó deprecado; la versión nueva lanza.
-            try engine.connectNode(player, to: engine.mainMixerNode, format: format)
-        } catch {
-            print("⚠️ [KeepAlive] no pudo conectar el grafo: \(error.localizedDescription)")
-            engine.detach(player)
+        try engine.connectNode(player, to: engine.mainMixerNode, format: format)
+
+        // Buffer de 1 segundo con todos los samples en 0.
+        let frameCount = AVAudioFrameCount(format.sampleRate)
+        guard let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: frameCount) else {
+            print("⚠️ [SyncKeepAlive] No se pudo crear AVAudioPCMBuffer")
             return
         }
+        buffer.frameLength = frameCount
         silence = buffer
 
-        // Si el sistema reconfigura el audio (cambio de ruta, llamada…), reiniciamos.
-        let center = NotificationCenter.default
-        observers.append(center.addObserver(forName: .AVAudioEngineConfigurationChange,
-                                            object: engine, queue: .main) { [weak self] _ in
-            Task { @MainActor [weak self] in self?.restartIfRequested() }
-        })
-        // iOS 27: `interruptionNotification` (y `InterruptionType`) quedó deprecada. La nueva
-        // `resumptionRecommendationNotification` se publica cuando termina una interrupción.
-        // Reiniciamos siempre (como antes con `.ended`): el keep-alive es silencio, no hay
-        // motivo para respetar un "shouldNotResume" pensado para audio audible.
-        observers.append(center.addObserver(forName: AVAudioSession.resumptionRecommendationNotification,
-                                            object: nil, queue: .main) { [weak self] _ in
-            Task { @MainActor [weak self] in self?.restartIfRequested() }
-        })
-
         graphBuilt = true
+        setupInterruptionObserver()
     }
 
     private func start() {
-        Task { @MainActor in
-            // Misma sesión (.playback + mixWithOthers) que usa AudioManager: no corta la música del usuario.
-            try? await AudioPlatform.activateSession(mixWithOthers: true, ioBuffer: 0.04)
-            guard requested else { return }   // lo apagaron mientras activábamos la sesión
-
-            buildGraphIfNeeded()
-            guard graphBuilt else { return }
-            do {
-                if !engine.isRunning {
-                    engine.prepare()
-                    try engine.start()
-                }
-                if !player.isPlaying {
-                    // Cola limpia + silencio en loop: evita acumular buffers duplicados.
-                    player.stop()
-                    scheduleSilenceLoop()
-                    // iOS/macOS 27: `play()` quedó deprecado; la versión nueva lanza.
-                    try player.playAudio()
-                }
-                #if DEBUG
-                print("🫀 [KeepAlive] activo")
-                #endif
-            } catch {
-                print("⚠️ [KeepAlive] no pudo iniciar: \(error.localizedDescription)")
+        do {
+            try buildGraphIfNeeded()
+            guard let silence else { return }
+            // No pisamos la categoría si AudioManager ya configuró una (ambos usan .playback).
+            let session = AVAudioSession.sharedInstance()
+            if session.category != .playback {
+                try session.setCategory(.playback, mode: .default, options: [.mixWithOthers])
             }
+            try session.setActive(true)
+
+            if !engine.isRunning {
+                try engine.start()
+            }
+
+            player.stop()
+            player.scheduleBuffer(silence, at: nil, options: .loops, completionHandler: nil)
+            try player.playAudio()
+
+            #if DEBUG
+            print("🔈 [SyncKeepAlive] Audio keep-alive activo")
+            #endif
+        } catch {
+            print("❌ [SyncKeepAlive] Error al iniciar keep-alive: \(error.localizedDescription)")
         }
     }
 
-    /// Función SÍNCRONA a propósito: dentro de un `Task`/contexto async, Swift elegiría la
-    /// variante `async` de `scheduleBuffer`, que no retorna hasta que el buffer termina de
-    /// sonar (con `.loops`, nunca) y colgaría el arranque. Con `completionHandler:` explícito
-    /// se usa siempre la versión con callback.
-    private func scheduleSilenceLoop() {
-        guard let silence else { return }
-        player.scheduleBuffer(silence, at: nil, options: .loops, completionHandler: nil)
-    }
-
     private func stop() {
+        guard engine.isRunning || player.isPlaying else { return }
         player.stop()
-        if engine.isRunning { engine.stop() }
+        engine.stop()
+
         #if DEBUG
-        print("🫀 [KeepAlive] detenido")
+        print("🔈 [SyncKeepAlive] Audio keep-alive detenido")
         #endif
     }
 
-    private func restartIfRequested() {
+    private func setupInterruptionObserver() {
+        if #available(iOS 27, *) {
+            let observer = NotificationCenter.default.addObserver(
+                forName: AVAudioSession.resumptionRecommendationNotification,
+                object: nil,
+                queue: .main
+            ) { [weak self] notification in
+                guard let context = notification.userInfo?[AVAudioSession.resumptionContextKey]
+                    as? AVAudioSession.ResumptionContext,
+                    context.recommendation == .shouldResume else { return }
+                Task { @MainActor [weak self] in
+                    self?.resumeIfRequested()
+                }
+            }
+            observers.append(observer)
+        } else {
+            let observer = NotificationCenter.default.addObserver(
+                forName: AVAudioSession.interruptionNotification,
+                object: nil,
+                queue: .main
+            ) { [weak self] notification in
+                guard let optionsValue = notification.userInfo?[AVAudioSessionInterruptionOptionKey] as? UInt,
+                      AVAudioSession.InterruptionOptions(rawValue: optionsValue).contains(.shouldResume) else { return }
+                Task { @MainActor [weak self] in
+                    self?.resumeIfRequested()
+                }
+            }
+            observers.append(observer)
+        }
+    }
+
+    private func resumeIfRequested() {
         guard requested else { return }
-        if engine.isRunning && player.isPlaying { return }
         start()
     }
 

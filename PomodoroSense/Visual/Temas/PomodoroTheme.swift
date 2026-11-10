@@ -11,6 +11,20 @@ protocol PomodoroTheme {
     var textDimmedBreak: Color { get }
     var ringBaseColor: Color { get }
 }
+struct TierTheme: PomodoroTheme {
+    let id: Int
+    let workBackground: Color
+    let workAccent: Color
+    let breakBackground: Color
+    let breakAccent: Color
+    let textDimmedWork: Color
+    let textDimmedBreak: Color
+    let ringBaseColor: Color
+    let noiseName: String
+    
+    // Si tu protocolo PomodoroTheme requiere más propiedades, agrégalas aquí.
+}
+
 
 // MARK: - Ruidos procedurales (existentes)
 
@@ -172,6 +186,8 @@ struct DefaultNoiseTheme: PomodoroTheme {
 
 // MARK: - ThemeManager
 
+
+// 2. Actualizamos ThemeManager
 struct ThemeManager {
     static func getTheme(for noiseId: Int) -> PomodoroTheme {
         switch noiseId {
@@ -184,6 +200,47 @@ struct ThemeManager {
         case 7: return OceanTheme()
         case 8: return ClassicalTheme()
         case 9: return FireplaceTheme()
+            
+        // 🚀 NUEVOS TEMAS
+        case 100: // Bronze
+            return TierTheme(
+                id: 100,
+                workBackground: Color(red: 0.12, green: 0.09, blue: 0.07),
+                workAccent: Color(red: 0.85, green: 0.55, blue: 0.35),
+                breakBackground: Color(red: 0.10, green: 0.07, blue: 0.05),
+                breakAccent: Color(red: 0.70, green: 0.40, blue: 0.20),
+                textDimmedWork: Color(red: 0.85, green: 0.55, blue: 0.35).opacity(0.4),
+                textDimmedBreak: Color(red: 0.70, green: 0.40, blue: 0.20).opacity(0.4),
+                ringBaseColor: Color.white.opacity(0.1),
+                noiseName: "BRONZE THEME"
+            )
+            
+        case 101: // Silver
+            return TierTheme(
+                id: 101,
+                workBackground: Color(red: 0.10, green: 0.10, blue: 0.12),
+                workAccent: Color(red: 0.75, green: 0.78, blue: 0.85),
+                breakBackground: Color(red: 0.08, green: 0.08, blue: 0.10),
+                breakAccent: Color(red: 0.55, green: 0.58, blue: 0.65),
+                textDimmedWork: Color(red: 0.75, green: 0.78, blue: 0.85).opacity(0.4),
+                textDimmedBreak: Color(red: 0.55, green: 0.58, blue: 0.65).opacity(0.4),
+                ringBaseColor: Color.white.opacity(0.1),
+                noiseName: "SILVER THEME"
+            )
+            
+        case 102: // Gold
+            return TierTheme(
+                id: 102,
+                workBackground: Color(red: 0.12, green: 0.10, blue: 0.06),
+                workAccent: Color(red: 0.95, green: 0.75, blue: 0.25),
+                breakBackground: Color(red: 0.10, green: 0.08, blue: 0.04),
+                breakAccent: Color(red: 0.80, green: 0.60, blue: 0.15),
+                textDimmedWork: Color(red: 0.95, green: 0.75, blue: 0.25).opacity(0.4),
+                textDimmedBreak: Color(red: 0.80, green: 0.60, blue: 0.15).opacity(0.4),
+                ringBaseColor: Color.white.opacity(0.1),
+                noiseName: "GOLD THEME"
+            )
+            
         default: return DefaultNoiseTheme()
         }
     }

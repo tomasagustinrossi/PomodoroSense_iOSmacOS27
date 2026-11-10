@@ -6,7 +6,7 @@
 import Foundation
 
 // MARK: - Registro de una sesión de foco completada
-struct PomodoroSessionRecord: Codable, Identifiable, Hashable {
+nonisolated struct PomodoroSessionRecord: Codable, Identifiable, Hashable {
 
     // MARK: - Identidad
 

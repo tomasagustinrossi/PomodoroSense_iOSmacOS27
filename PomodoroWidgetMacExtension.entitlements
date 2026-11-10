@@ -5,6 +5,9 @@
 	<key>com.apple.security.application-groups</key>
 	<array>
 		<string>group.com.tomiirossi.PomodoroSense</string>
+		<string>group.com.tomiirossi.pomodorosenseapp</string>
+		<string>group.com.tomiirossi.pomodorosensewidget</string>
+		<string>group.com.tomiirossi.Pomodoro</string>
 	</array>
 </dict>
 </plist>

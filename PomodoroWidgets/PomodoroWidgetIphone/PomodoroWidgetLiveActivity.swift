@@ -8,6 +8,22 @@ import WidgetKit
 import SwiftUI
 import AppIntents
 
+
+// MARK: - Auto-transición de fase (widget-side)
+
+extension ActivityViewContext where Attributes == PomodoroAttributes {
+    var effectiveState: PomodoroAttributes.ContentState { state.effective() }
+    var isScheduleFinished: Bool {
+        guard state.isRunning,
+              let schedule = state.scheduledPhases,
+              !schedule.isEmpty,
+              let lastEnd = schedule.last?.endDate else {
+            return isStale
+        }
+        return Date() > lastEnd
+    }
+}
+
 // MARK: - Helpers
 
 /// Rango seguro para Text(timerInterval:). `Date()...fecha` CRASHEA si la fecha ya pasó
@@ -17,14 +33,7 @@ private func safeTimerRange(to target: Date) -> ClosedRange<Date> {
     return now...max(now, target)
 }
 
-/// Color del texto compacto (Dynamic Island compacta/minimal) según fase.
-private func compactTint(isBreak: Bool) -> Color {
-    isBreak
-        ? Color(red: 0.85, green: 0.90, blue: 0.60)
-        : Color(red: 0.95, green: 0.77, blue: 0.62)
-}
-
-/// Color de acento según la fase actual (trabajo / descanso).
+/// Color de acento según la fase actual (trabajo / descanso) y el tema.
 private func accentColor(for state: PomodoroAttributes.ContentState, theme: PomodoroTheme) -> Color {
     state.isBreak ? theme.breakAccent : theme.workAccent
 }
@@ -64,12 +73,14 @@ struct TimeRemainingText: View {
                 Text(timerInterval: safeTimerRange(to: state.targetDate),
                      countsDown: true,
                      showsHours: false)
+                     // CRUCIAL: Fuerza el redibujado cuando cambia la fase
+                     .id("run-\(state.isBreak)-\(state.targetDate.timeIntervalSince1970)")
             }
         }
         // CLAVE: Fuerza a SwiftUI a destruir y recrear la vista de texto cuando
         // cambia de estado (corriendo a pausado y viceversa). Sin esto,
         // Text(timerInterval:) ignora las actualizaciones.
-        .id("\(state.isRunning)-\(state.isFreeMode)-\(state.isBreak)-\(state.pausedSeconds ?? 0)-\(state.targetDate.timeIntervalSince1970)")
+        .id("\(state.isRunning)-\(state.isFreeMode)-\(state.pausedSeconds ?? 0)-\(state.isBreak)-\(state.targetDate.timeIntervalSince1970)")
     }
 }
 
@@ -104,7 +115,7 @@ private struct LockScreenPlayPauseButton<I: AppIntent>: View {
         Button(intent: intent) {
             Image(systemName: isRunning ? "pause.fill" : "play.fill")
                 .font(.system(size: 22, weight: .black))
-                .foregroundColor(theme.workBackground)
+                .foregroundColor(theme.workBackground) // Contraste oscuro para el ícono
                 .frame(width: 56, height: 56)
                 .background(activeColor)
                 .clipShape(Circle())
@@ -154,13 +165,14 @@ private struct IslandPlayPauseButton<I: AppIntent>: View {
 /// Reloj grande del header de la lock screen.
 private struct LockScreenClock: View {
     let state: PomodoroAttributes.ContentState
+    let activeColor: Color
 
     var body: some View {
         TimeRemainingText(state: state)
             .font(.system(size: 34, weight: .light, design: .rounded))
             .monospacedDigit()
             .multilineTextAlignment(.trailing)
-            .foregroundColor(state.isRunning ? .white : .gray)
+            .foregroundColor(state.isRunning ? activeColor : .gray)
     }
 }
 
@@ -292,7 +304,7 @@ struct PomodoroWidgetLiveActivity: Widget {
 
     private func makeDynamicIsland(context: ActivityViewContext<PomodoroAttributes>) -> DynamicIsland {
         let theme = ThemeManager.getTheme(for: context.state.noiseId)
-        let activeColor = accentColor(for: context.state, theme: theme)
+        let activeColor = accentColor(for: context.effectiveState, theme: theme)
 
         return DynamicIsland {
             DynamicIslandExpandedRegion(.leading) {
@@ -308,6 +320,7 @@ struct PomodoroWidgetLiveActivity: Widget {
                 expandedBottom(context: context, activeColor: activeColor)
             }
         } compactLeading: {
+            // Pasamos activeColor (que ya tiene en cuenta el tema y si es break o no)
             compactLeadingView(context: context, activeColor: activeColor)
         } compactTrailing: {
             compactTrailingView(context: context, activeColor: activeColor)
@@ -327,7 +340,7 @@ struct PomodoroWidgetLiveActivity: Widget {
                     .font(.system(size: 14, weight: .black, design: .rounded))
                     .foregroundColor(activeColor)
 
-                if !context.state.isRunning {
+                if !context.effectiveState.isRunning {
                     Text("PAUSED")
                         .font(.system(size: 10, weight: .bold))
                         .foregroundColor(.gray)
@@ -337,16 +350,16 @@ struct PomodoroWidgetLiveActivity: Widget {
             .padding(.leading, 8)
         } else if context.state.reward == nil {
             VStack(alignment: .leading, spacing: 2) {
-                Text(context.state.isBreak ? "BREAK" : "FOCUS")
+                Text(context.effectiveState.isBreak ? "BREAK" : "FOCUS")
                     .font(.system(size: 14, weight: .black, design: .rounded))
                     .foregroundColor(activeColor)
 
-                if !context.state.isRunning {
+                if !context.effectiveState.isRunning {
                     Text("PAUSED")
                         .font(.system(size: 10, weight: .bold))
                         .foregroundColor(.gray)
                 } else {
-                    Text("Session \(context.state.currentSession) of \(context.state.totalSessions)")
+                    Text("Session \(context.effectiveState.currentSession) of \(context.state.totalSessions)")
                         .font(.system(size: 10, weight: .medium))
                         .foregroundColor(.gray)
                 }
@@ -361,9 +374,9 @@ struct PomodoroWidgetLiveActivity: Widget {
     private func expandedTrailing(context: ActivityViewContext<PomodoroAttributes>, activeColor: Color) -> some View {
         if context.state.isFreeMode || context.state.reward == nil {
             VStack(alignment: .trailing) {
-                TimeRemainingText(state: context.state)
+                TimeRemainingText(state: context.effectiveState)
                     .font(.system(size: 24, weight: .medium, design: .monospaced))
-                    .foregroundColor(context.state.isRunning ? activeColor : .gray)
+                    .foregroundColor(context.effectiveState.isRunning ? activeColor : .gray)
                     .multilineTextAlignment(.trailing)
             }
             .padding(.top, 6)
@@ -386,7 +399,7 @@ struct PomodoroWidgetLiveActivity: Widget {
             HStack(spacing: 24) {
                 IslandStopButton(intent: StopFreeModeIntent())
                 IslandPlayPauseButton(intent: PauseFreeModeIntent(),
-                                      isRunning: context.state.isRunning,
+                                      isRunning: context.effectiveState.isRunning,
                                       activeColor: activeColor)
             }
             .padding(.top, 16)
@@ -395,7 +408,7 @@ struct PomodoroWidgetLiveActivity: Widget {
             HStack(spacing: 24) {
                 IslandStopButton(intent: StopTimerIntent())
                 IslandPlayPauseButton(intent: ToggleTimerIntent(),
-                                      isRunning: context.state.isRunning,
+                                      isRunning: context.effectiveState.isRunning,
                                       activeColor: activeColor)
                 CircleSecondaryButton(intent: SkipTimerIntent(), systemName: "forward.end.fill")
             }
@@ -436,9 +449,9 @@ struct PomodoroWidgetLiveActivity: Widget {
                 .font(.system(size: 14, weight: .heavy))
                 .foregroundColor(.yellow)
         } else {
-            Text(context.state.isBreak ? "B" : "F")
+            Text(context.effectiveState.isBreak ? "B" : "F")
                 .font(.system(size: 14, weight: .heavy, design: .rounded))
-                .foregroundColor(compactTint(isBreak: context.state.isBreak))
+                .foregroundColor(activeColor) // <-- AHORA USA EL COLOR DEL TEMA
                 .padding(.leading, 4)
         }
     }
@@ -446,7 +459,7 @@ struct PomodoroWidgetLiveActivity: Widget {
     @ViewBuilder
     private func compactTrailingView(context: ActivityViewContext<PomodoroAttributes>, activeColor: Color) -> some View {
         if context.state.isFreeMode {
-            TimeRemainingText(state: context.state)
+            TimeRemainingText(state: context.effectiveState)
                 .monospacedDigit()
                 .foregroundColor(activeColor)
                 .multilineTextAlignment(.trailing)
@@ -462,20 +475,20 @@ struct PomodoroWidgetLiveActivity: Widget {
                     .font(.system(size: 13, weight: .bold))
                     .foregroundColor(.gray)
             }
-        } else if !context.state.isRunning, let pausedSecs = context.state.pausedSeconds {
+        } else if !context.effectiveState.isRunning, let pausedSecs = context.state.pausedSeconds {
             Text(formatPaused(pausedSecs))
                 .font(.system(size: 14, weight: .medium, design: .monospaced))
                 .foregroundColor(.gray)
                 .frame(width: 45)
-        } else if context.isStale {
+        } else if context.isScheduleFinished {
             Text("--:--")
                 .monospacedDigit()
                 .foregroundColor(.gray)
                 .frame(width: 45)
         } else {
-            TimeRemainingText(state: context.state)
+            TimeRemainingText(state: context.effectiveState)
                 .monospacedDigit()
-                .foregroundColor(compactTint(isBreak: context.state.isBreak))
+                .foregroundColor(activeColor) // <-- AHORA USA EL COLOR DEL TEMA
                 .multilineTextAlignment(.trailing)
                 .frame(width: 45)
         }
@@ -489,25 +502,25 @@ struct PomodoroWidgetLiveActivity: Widget {
         } else if context.state.reward != nil {
             Image(systemName: "sparkles")
                 .foregroundColor(.yellow)
-        } else if !context.state.isRunning {
+        } else if !context.effectiveState.isRunning {
             Text("II")
                 .font(.system(size: 12, weight: .black, design: .rounded))
                 .foregroundColor(.gray)
-        } else if context.isStale {
+        } else if context.isScheduleFinished {
             Image(systemName: "checkmark")
                 .foregroundColor(.gray)
         } else {
-            Text(context.state.isBreak ? "B" : "F")
-                .foregroundColor(compactTint(isBreak: context.state.isBreak))
+            Text(context.effectiveState.isBreak ? "B" : "F")
+                .foregroundColor(activeColor) // <-- AHORA USA EL COLOR DEL TEMA
         }
     }
 
     // MARK: - Lock Screen
 
-    @ViewBuilder
+    /*@ViewBuilder
     func lockScreenView(context: ActivityViewContext<PomodoroAttributes>) -> some View {
         let theme = ThemeManager.getTheme(for: context.state.noiseId)
-        let activeColor = accentColor(for: context.state, theme: theme)
+        let activeColor = accentColor(for: context.effectiveState, theme: theme)
 
         if context.state.isFreeMode {
             freeModeLockScreen(context: context, theme: theme, activeColor: activeColor)
@@ -516,6 +529,33 @@ struct PomodoroWidgetLiveActivity: Widget {
         } else {
             timerLockScreen(context: context, theme: theme, activeColor: activeColor)
         }
+    }*/
+    @ViewBuilder
+    func lockScreenView(context: ActivityViewContext<PomodoroAttributes>) -> some View {
+        // ─── BLOQUE DE DEBUG TEMPORAL ───
+        let r = context.state
+        let e = context.effectiveState
+        
+        VStack(alignment: .leading, spacing: 8) {
+            Text("raw  \(r.isBreak ? "B" : "F") \(r.targetDate.formatted(date: .omitted, time: .standard)) run:\(r.isRunning ? "Y" : "N")")
+                .foregroundColor(.red)
+            
+            Text("eff  \(e.isBreak ? "B" : "F") \(e.targetDate.formatted(date: .omitted, time: .standard))")
+                .foregroundColor(.green)
+            
+            Text("sched \(r.scheduledPhases?.count ?? -1) stale:\(context.isStale ? "Y" : "N")")
+                .foregroundColor(.yellow)
+            
+            Text(timerInterval: safeTimerRange(to: e.targetDate), countsDown: true, showsHours: false)
+                .font(.system(size: 24, weight: .bold))
+                .foregroundColor(.white)
+            Text("render \(Date().formatted(date: .omitted, time: .standard))")
+                .foregroundColor(.cyan)
+        }
+        .font(.system(size: 14, design: .monospaced))
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding()
+        .background(Color.black)
     }
 
     @ViewBuilder
@@ -560,7 +600,7 @@ struct PomodoroWidgetLiveActivity: Widget {
                             .font(.system(size: 15, weight: .bold, design: .rounded))
                             .foregroundColor(activeColor)
 
-                        if !context.state.isRunning {
+                        if !context.effectiveState.isRunning {
                             Text("PAUSED")
                                 .font(.system(size: 11, weight: .bold, design: .rounded))
                                 .foregroundColor(.gray)
@@ -570,7 +610,7 @@ struct PomodoroWidgetLiveActivity: Widget {
 
                 Spacer()
 
-                LockScreenClock(state: context.state)
+                LockScreenClock(state: context.state, activeColor: activeColor)
             }
             .padding(.horizontal, 22)
             .padding(.top, 22)
@@ -580,7 +620,7 @@ struct PomodoroWidgetLiveActivity: Widget {
                 CircleSecondaryButton(intent: StopFreeModeIntent(), systemName: "stop.fill")
 
                 LockScreenPlayPauseButton(intent: PauseFreeModeIntent(),
-                                          isRunning: context.state.isRunning,
+                                          isRunning: context.effectiveState.isRunning,
                                           theme: theme,
                                           activeColor: activeColor)
             }
@@ -603,8 +643,8 @@ struct PomodoroWidgetLiveActivity: Widget {
                             .font(.system(size: 15, weight: .bold, design: .rounded))
                             .foregroundColor(headerColor(context: context, activeColor: activeColor))
 
-                        if context.state.isRunning {
-                            Text("\(context.state.currentSession)/\(context.state.totalSessions)")
+                        if context.effectiveState.isRunning {
+                            Text("\(context.effectiveState.currentSession)/\(context.state.totalSessions)")
                                 .font(.system(size: 11, weight: .bold, design: .rounded))
                                 .foregroundColor(theme.workBackground)
                                 .padding(.horizontal, 6)
@@ -621,7 +661,7 @@ struct PomodoroWidgetLiveActivity: Widget {
 
                 Spacer()
 
-                LockScreenClock(state: context.state)
+                 LockScreenClock(state: context.effectiveState, activeColor: activeColor)
             }
             .padding(.horizontal, 22)
             .padding(.top, 22)
@@ -631,7 +671,7 @@ struct PomodoroWidgetLiveActivity: Widget {
                 CircleSecondaryButton(intent: StopTimerIntent(), systemName: "stop.fill")
 
                 LockScreenPlayPauseButton(intent: ToggleTimerIntent(),
-                                          isRunning: context.state.isRunning,
+                                          isRunning: context.effectiveState.isRunning,
                                           theme: theme,
                                           activeColor: activeColor)
 
@@ -639,20 +679,22 @@ struct PomodoroWidgetLiveActivity: Widget {
             }
             .padding(.bottom, 22)
         }
-        .background(theme.workBackground)
+        // AHORA EL FONDO CAMBIA DINÁMICAMENTE ENTRE WORK Y BREAK
+        .background(context.effectiveState.isBreak ? theme.breakBackground : theme.workBackground)
     }
 
     // MARK: Helpers de lock screen
 
     func headerLabel(context: ActivityViewContext<PomodoroAttributes>) -> String {
-        if !context.state.isRunning { return "PAUSED" }
-        return context.state.isBreak ? "BREAK TIME" : "FOCUS TIME"
+        let state = context.effectiveState // <-- LA CLAVE ESTÁ ACÁ
+        if !state.isRunning { return "PAUSED" }
+        return state.isBreak ? "BREAK TIME" : "FOCUS TIME"
     }
 
     func headerColor(
         context: ActivityViewContext<PomodoroAttributes>,
         activeColor: Color
     ) -> Color {
-        context.state.isRunning ? activeColor : .gray
+        context.effectiveState.isRunning ? activeColor : .gray
     }
 }

@@ -19,7 +19,7 @@
 //    3. `SessionStore.load()` aplica estas overrides EN MEMORIA
 //       (no se persisten a disco: cada launch vuelve al estado de acá).
 //
-//  Para "ver como usuario nuevo": poné isEnabled = false.
+//  Para "ver como usuario nuevo": poné debugOverrideActive = false.
 //  Para "ver como usuario con plata": seteá bronze/silver/gold.
 //
 
@@ -28,18 +28,29 @@ import Foundation
 
 enum DebugUserData {
 
+    /// Flag manual. `false` → se usan los datos reales persistidos en la app.
+    static let debugOverrideActive: Bool = true
+    
+    /// Detecta si se están ejecutando tests unitarios para no alterar el entorno de pruebas.
+    static var isRunningTests: Bool {
+        ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil || NSClassFromString("XCTestCase") != nil
+    }
+
     /// Master switch. `false` → se usan los datos reales persistidos.
-    static let isEnabled: Bool = true
+    static var isEnabled: Bool {
+        guard !isRunningTests else { return false }
+        return debugOverrideActive
+    }
 
     // MARK: - Wallet
 
     /// nil = no toca el valor persistido.
-    static let bronze: Int? = 1
-    static let silver: Int? = nil
-    static let gold:   Int? = nil
+    static let bronze: Int? = 1000
+    static let silver: Int? = 500
+    static let gold:   Int? = 500
 
     /// Tiers desbloqueados. nil = no toca.
-    static let unlockedTiers: Set<CurrencyTier>? = nil //[.bronze, .silver, .gold]
+    static let unlockedTiers: Set<CurrencyTier>? = [.bronze, .silver, .gold]
     
     /// ⚠️ NUEVO: Si es true, borra TODOS los datos guardados en UserDefaults
     /// (wallet, records, objetivos, items comprados, sesión en curso) antes de
@@ -68,39 +79,29 @@ enum DebugUserData {
     /// Días hacia atrás a cubrir.
     static let recordsDaysBack: Int = 30
 
-    /// Sesiones por día.
-    static let recordsPerDay: Int = 2
-
-    /// Minutos de cada sesión de prueba.
+    /// Sesiones completadas por día (focus 30 min cada una).
+    static let sessionsPerDay: Int = 2
+    static var recordsPerDay: Int { sessionsPerDay }
     static let recordFocusMinutes: Int = 30
+
+    /// Calidad promedio asignada a los records (1 a 5).
+    static let averageQuality: Int = 2
+
+    /// Probabilidad (0.0 a 1.0) de que un día tenga sesiones.
+    /// 1.0 = racha perfecta todos los días. 0.8 = algún gap.
+    static let dayActivityProbability: Double = 0.85
+
+    // MARK: - Objetivos diarios
+
+    /// Si true, genera objetivos para los días con sesiones.
+    static let injectDailyGoals: Bool = true
+
+    /// Target de minutos diarios (ej. 60 = 2 sesiones de 30).
+    static let dailyGoalTargetMinutes: Int = 60
+
+    // MARK: - Reportes mensuales
+
+    /// Si true, compacta records viejos en un MonthlyReport simulado.
+    static let injectMonthlyReports: Bool = false
 }
 #endif
-
-
-/*
- EJEMPLO 1 Usuario nuevo (shop oculto, colección vacía)
- 
- static let isEnabled = true
- static let bronze: Int? = 0
- static let silver: Int? = nil
- static let gold: Int? = nil
- static let unlockedTiers: Set<CurrencyTier>? = [.bronze]
- static let purchasedItemIds: Set<String>? = []
- static let injectRecords: Bool = false
- */
-/*
- EJEMPLO 2 Usuario rico con todo comprado
- 
- static let bronze: Int? = 999
- static let silver: Int? = 499
- static let gold: Int? = 199
- static let purchaseAllItems: Bool = true
- static let injectRecords: Bool = true
- static let recordsDaysBack: Int = 60
- */
-
-/*
- Apagar todo el modo debug
- 
- static let isEnabled = false
- */

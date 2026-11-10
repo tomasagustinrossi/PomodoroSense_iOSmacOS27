@@ -16,7 +16,7 @@
 
 import Foundation
 
-struct MonthlyReport: Codable, Identifiable, Hashable {
+nonisolated struct MonthlyReport: Codable, Identifiable, Hashable {
 
     /// ID estable: `YYYY-MM`. Evita duplicados si dos threads generan a la vez.
     var id: String {

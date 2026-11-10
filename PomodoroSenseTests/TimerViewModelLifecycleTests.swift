@@ -31,7 +31,10 @@ struct TimerViewModelLifecycleTests {
             "session_noiseId",
             "session_config",
             "session_secondsRemaining",
-            "session_lastSaveTimestamp"
+            "session_lastSaveTimestamp",
+            "session_currentPresetRunId",
+            "session_pendingPresetRecordIds",
+            "session_presetHasSkip"
         ]
         keys.forEach { UserDefaults.standard.removeObject(forKey: $0) }
     }
@@ -44,23 +47,23 @@ struct TimerViewModelLifecycleTests {
         vm.sceneMovedToBackground()
         #expect(vm.isRunning == false)
 
-        UserDefaults.standard.removeObject(forKey: "session_lastSaveTimestamp")
+        cleanSessionDefaults()
     }
 
     @Test("sceneMovedToForeground no crashea en idle")
     func foregroundIdleIsSafe() {
-        UserDefaults.standard.removeObject(forKey: "session_isRunning")
-        UserDefaults.standard.removeObject(forKey: "session_lastSaveTimestamp")
+        cleanSessionDefaults()
 
         let vm = TimerViewModel()
         vm.sceneMovedToForeground()
         #expect(vm.isRunning == false)
+
+        cleanSessionDefaults()
     }
 
     @Test("Ciclo background → foreground mantiene estado consistente")
     func backgroundForegroundCycle() {
-        UserDefaults.standard.removeObject(forKey: "session_isRunning")
-        UserDefaults.standard.removeObject(forKey: "session_lastSaveTimestamp")
+        cleanSessionDefaults()
 
         let vm = TimerViewModel()
         vm.sceneMovedToBackground()
@@ -69,7 +72,7 @@ struct TimerViewModelLifecycleTests {
         #expect(vm.isRunning == false)
         #expect(vm.currentSession == 1)
 
-        UserDefaults.standard.removeObject(forKey: "session_lastSaveTimestamp")
+        cleanSessionDefaults()
     }
 
     @Test("clearPersistedSessionKeys limpia lastSaveTimestamp")

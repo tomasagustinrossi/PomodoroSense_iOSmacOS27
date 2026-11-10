@@ -330,8 +330,8 @@ struct TimerViewModelMultiSelectTests {
 
         vm.userSelectSession(2)
 
-        // Completar 2, 3, 4, 5 naturalmente.
-        for _ in 1...4 {
+        // Completar 2, 3, 4, 5 naturalmente (sesiones 2, 3, 4 completan focus + break; sesión 5 cierra el preset en su focus).
+        for _ in 1...3 {
             _ = vm.skipToNextPhase(wasCompleted: true)  // focus → break
             _ = vm.skipToNextPhase(wasCompleted: true)  // break → focus
         }

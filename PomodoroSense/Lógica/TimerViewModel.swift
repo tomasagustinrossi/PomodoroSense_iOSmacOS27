@@ -86,6 +86,11 @@ class TimerViewModel: ObservableObject {
     /// Evita lanzar dos desvinculaciones si Stop se dispara dos veces seguidas
     /// (doble tap, o comando remoto + unlink propio cruzándose).
     private var isUnlinkingFromStop = false
+    // Nueva propiedad para evitar observadores duplicados
+    private var observedActivityIds = Set<String>()
+    
+    // Constante para el límite de fases
+    private let maxScheduledPhases = 2
     
     /// Segundos que, tras desvincular, el standby rechaza vínculos entrantes.
     private static let unlinkQuarantine: TimeInterval = 20
@@ -130,6 +135,7 @@ class TimerViewModel: ObservableObject {
     private var disconnectGraceTask: Task<Void, Never>? = nil
 
     private var lastPlayedCountdownSecond: Int = -1
+    private var didSendMidPhaseTest = false
     private var lastSyncBroadcast: Date = .distantPast
 
     private var targetDate: Date? {
@@ -166,12 +172,17 @@ class TimerViewModel: ObservableObject {
         handleWidgetCommand()
     }
 
+    deinit {
+        #if os(iOS)
+        CFNotificationCenterRemoveEveryObserver(CFNotificationCenterGetDarwinNotifyCenter(), Unmanaged.passUnretained(self).toOpaque())
+        #endif
+    }
+
     // MARK: - Helpers de corrida del preset
 
     /// Invalida la corrida actual si tiene records pendientes y limpia el buffer.
     /// Es idempotente: llamarla dos veces no invalida dos veces.
     private func invalidateCurrentPresetRunIfNeeded() {
-        guard !pendingPresetRecordIds.isEmpty else { return }
         SessionStore.shared.markPresetInvalidated(currentPresetRunId)
         pendingPresetRecordIds.removeAll()
     }
@@ -194,6 +205,53 @@ class TimerViewModel: ObservableObject {
     private func phaseTotalSeconds() -> TimeInterval {
         TimeInterval((isBreak ? activeConfig.breakTime : activeConfig.focus) * 60)
     }
+    
+    /// Calcula las fases futuras desde el final de la fase actual hasta el fin del preset.
+    /// Devuelve `nil` si la app no está corriendo o no hay `targetDate`.
+    ///
+    /// Ejemplo: focus1 (30 min) de 2 sesiones → [break1 (10min), focus2 (30min)]
+    /// Después de focus2 ya no hay break (fin del preset).
+    /// Calcula hasta 2 fases futuras desde el final de la fase actual.
+    ///
+    /// Solo la primera transición está garantizada sin la app viva (`staleDate`
+    /// dispara un re-render). La segunda cubre break→focus2 si la app sigue viva
+    /// o el sistema re-renderiza por otra razón. Más fases no aportan garantías
+    /// y engordan el ContentState (~4 KB de tope).
+    ///
+    /// ⚠️ Si más adelante agregás "break largo cada N sesiones" a PomodoroConfigDTO,
+    /// esta función necesita contemplarlo.
+#if os(iOS) && canImport(ActivityKit)
+    private func buildScheduledPhases() -> [ScheduledPhase]? {
+        guard isRunning, let startDate = targetDate else { return nil }
+
+        var phases: [ScheduledPhase] = []
+        var cursor = startDate
+        var sessionNumber = currentSession
+        var inBreak = isBreak
+
+        while phases.count < maxScheduledPhases {
+            if inBreak {
+                sessionNumber += 1
+                if sessionNumber > totalSessions { break }
+                let duration = TimeInterval(activeConfig.focus * 60)
+                cursor = cursor.addingTimeInterval(duration)
+                phases.append(ScheduledPhase(isBreak: false,
+                                             sessionNumber: sessionNumber,
+                                             endDate: cursor))
+                inBreak = false
+            } else {
+                if sessionNumber >= totalSessions { break }
+                let duration = TimeInterval(activeConfig.breakTime * 60)
+                cursor = cursor.addingTimeInterval(duration)
+                phases.append(ScheduledPhase(isBreak: true,
+                                             sessionNumber: sessionNumber,
+                                             endDate: cursor))
+                inBreak = true
+            }
+        }
+        return phases.isEmpty ? nil : phases
+    }
+    #endif
 
     private func cancelPopupTasks() {
         rewardCleanupTask?.cancel()
@@ -206,10 +264,11 @@ class TimerViewModel: ObservableObject {
 
     // MARK: - Intenciones de la Interfaz
     func loadConfiguration(_ config: PomodoroConfigDTO, autoStart: Bool = false) {
+        // 🚀 Usamos la extensión centralizada
+        let safeConfig = config.sanitized()
+        
         if isMirror {
-            // Primero desvincular (async) y recién después cargar: si no, `disableSync`
-            // restauraba el snapshot viejo encima de la config nueva.
-            Task { await self.unlinkAndLoad(config, autoStart: autoStart) }
+            Task { await self.unlinkAndLoad(safeConfig, autoStart: autoStart) }
             return
         }
 
@@ -217,7 +276,8 @@ class TimerViewModel: ObservableObject {
             cancelPopupTasks()
             AudioManager.shared.stopBackgroundImmediate()
 
-            activeConfig = config
+            activeConfig = safeConfig
+            // ... resto del código
             totalSessions = config.sessions
             currentTheme = ThemeManager.getTheme(for: config.audio.noiseId)
 
@@ -351,8 +411,6 @@ class TimerViewModel: ObservableObject {
     @discardableResult
     func skipToNextPhase(wasCompleted: Bool = true) -> Bool {
         guard !isPresetFinished else { return false }
-        // Un skip manual sin sesión activa no debe registrar nada ni arrancar el timer.
-        guard wasCompleted || isActive else { return false }
 
         cancelTimer()
 
@@ -725,14 +783,15 @@ class TimerViewModel: ObservableObject {
             isBreak: self.isBreak,
             currentSession: self.currentSession,
             totalSessions: self.totalSessions,
-            targetDate: targetDate,
+            scheduledPhases: buildScheduledPhases(), targetDate: targetDate,
             noiseId: self.activeConfig.audio.noiseId,
             isRunning: self.isRunning,
             pausedSeconds: self.isRunning ? nil : Int(ceil(self.secondsRemaining)),
             reward: nil
         )
 
-        let content = ActivityContent(state: updatedState, staleDate: nil)
+        let staleDate: Date? = self.isRunning && targetDate > Date() ? targetDate : nil
+        let content = ActivityContent(state: updatedState, staleDate: staleDate)
 
         Task {
             await withTaskGroup(of: Void.self) { group in
@@ -758,7 +817,7 @@ class TimerViewModel: ObservableObject {
             isBreak: self.isBreak,
             currentSession: self.currentSession,
             totalSessions: self.totalSessions,
-            targetDate: effectiveTargetDate,
+            scheduledPhases: nil,targetDate: effectiveTargetDate,
             noiseId: self.activeConfig.audio.noiseId,
             isRunning: false,
             pausedSeconds: 0,
@@ -788,7 +847,7 @@ class TimerViewModel: ObservableObject {
     // MARK: - Control de Ciclo de Vida
 
     func sceneMovedToBackground() {
-        guard !isMirror, isRunning, targetDate != nil else { return }
+        guard !isMirror, isActive else { return }
         savePersistedState()
     }
 
@@ -860,11 +919,6 @@ class TimerViewModel: ObservableObject {
     private func resumeTimerAfterReconciliation(savedSeconds: Int = 0, checkForKill: Bool = false) {
         guard !isMirror, isRunning, targetDate != nil else { return }
 
-        if checkForKill && !wasAppContinuouslyRunning() {
-            pauseOfflineSession(savedSeconds: savedSeconds)
-            return
-        }
-
         cancelTimer()
         guard reconcileExpiredPhases() else { return }
 
@@ -925,6 +979,7 @@ class TimerViewModel: ObservableObject {
     /// reconciliación. Al reanudar tras una pausa se recalcula desde `secondsRemaining`
     /// (congelado al pausar), así la cuenta continúa donde quedó.
     private func startTicking(reusingTargetDate: Bool = false) {
+        didSendMidPhaseTest = false
         AudioManager.shared.keepAppAlive(enable: true)
         if !reusingTargetDate {
             targetDate = Date().addingTimeInterval(secondsRemaining)
@@ -1030,13 +1085,31 @@ class TimerViewModel: ObservableObject {
     }
 
     private func handleTick() {
-        // `isRunning` en el guard: el Timer despacha a un Task, así que un tick ya
-        // encolado puede ejecutarse DESPUÉS de pausar. Sin esto pisaba el valor congelado.
         guard !isMirror, isRunning, let target = targetDate else { return }
 
-        // `targetDate` es la fuente de verdad (la misma que usan Mirror, LA y widget).
         secondsRemaining = max(0, target.timeIntervalSinceNow)
-
+        
+        #if DEBUG
+        print("⏱ tick: \(Int(secondsRemaining))")
+        
+        // PRUEBA TEMPORAL (solo Debug y solo iOS): Forzar un update a los 30 segundos
+        #if os(iOS) && canImport(ActivityKit)
+        if Int(secondsRemaining) <= 30, !didSendMidPhaseTest {
+            didSendMidPhaseTest = true
+            Task {
+                guard let a = Activity<PomodoroAttributes>.activities.first else { return }
+                let marker = Date().addingTimeInterval(3600)
+                print("🧪 enviando marker=\(marker)")
+                
+                await a.update(ActivityContent(state: a.content.state, staleDate: marker))
+                
+                try? await Task.sleep(for: .seconds(2))
+                print("🧪 +2s staleDate=\(String(describing: a.content.staleDate)) (aplicado si coincide con marker)")
+            }
+        }
+        #endif
+        #endif
+        
         if Date().timeIntervalSince(lastSyncBroadcast) > 5 {
             lastSyncBroadcast = Date()
             broadcastState()
@@ -1055,10 +1128,10 @@ class TimerViewModel: ObservableObject {
             secondsRemaining = 0
             updateUIState()
 
-            // Tarea cancelable: si en estos 0.5 s el usuario hace skip/pausa/stop,
+            // Tarea cancelable: si en estos 50 ms el usuario hace skip/pausa/stop,
             // `cancelTimer()` la cancela y no se avanza de fase dos veces.
             phaseAdvanceTask = Task { @MainActor [weak self] in
-                try? await Task.sleep(for: .milliseconds(500))
+                try? await Task.sleep(for: .milliseconds(50))
                 guard !Task.isCancelled, let self else { return }
                 self.phaseAdvanceTask = nil
                 self.skipToNextPhase()
@@ -1123,14 +1196,15 @@ class TimerViewModel: ObservableObject {
             isBreak: isBreak,
             currentSession: currentSession,
             totalSessions: totalSessions,
-            targetDate: target,
+            scheduledPhases: buildScheduledPhases(),targetDate: target,
             noiseId: activeConfig.audio.noiseId,
             isRunning: self.isRunning,
             pausedSeconds: self.isRunning ? nil : Int(ceil(self.secondsRemaining)),
             reward: nil
         )
 
-        let content = ActivityContent(state: state, staleDate: nil)
+        let staleDate: Date? = self.isRunning && target > Date() ? target : nil
+        let content = ActivityContent(state: state, staleDate: staleDate)
 
         let activeActivities = Activity<PomodoroAttributes>.activities
             .filter {
@@ -1148,15 +1222,19 @@ class TimerViewModel: ObservableObject {
         if let knownId = currentActivityId,
            let known = activeActivities.first(where: { $0.id == knownId }) {
             Task {
-                print("🎬 [LA] update → id=\(known.id) estado=\(known.activityState) isBreak=\(isBreak) target=\(target)")
+                print("🎬 [LA] update → id=\(known.id) vmIsBreak=\(isBreak) target=\(target) stale=\(String(describing: staleDate))")
                 await known.update(content)
-                print("🎬 [LA] update OK id=\(known.id) estado=\(known.activityState)")
+                
+                // PRUEBA 1: Ver si se aplica con retraso
+                try? await Task.sleep(for: .seconds(2))
+                print("🎬 [LA] +2s post-update isBreak=\(known.content.state.isBreak) target=\(known.content.state.targetDate) state=\(known.activityState)")
             }
             return
         }
 
         if let first = activeActivities.first {
             currentActivityId = first.id
+            observe(first)
 
             let strays = Array(activeActivities.dropFirst())
             if !strays.isEmpty {
@@ -1169,6 +1247,7 @@ class TimerViewModel: ObservableObject {
 
             Task {
                 await first.update(content)
+                print("🎬 [LA] post-update isBreak=\(first.content.state.isBreak) stale=\(String(describing: first.content.staleDate)) state=\(first.activityState)")
             }
             return
         }
@@ -1181,6 +1260,7 @@ class TimerViewModel: ObservableObject {
                 pushType: nil
             )
             currentActivityId = activity.id
+            observe(activity)
         } catch {
             print("🎬 [LA] Error creando: \(error.localizedDescription)")
         }
@@ -1203,6 +1283,33 @@ class TimerViewModel: ObservableObject {
         }
     #endif
     }
+    
+#if os(iOS) && canImport(ActivityKit)
+    private func observe(_ activity: Activity<PomodoroAttributes>) {
+        // Evita observadores duplicados si se llama múltiples veces con la misma actividad
+        guard !observedActivityIds.contains(activity.id) else { return }
+        observedActivityIds.insert(activity.id)
+        
+        Task { [weak self] in
+            for await c in activity.contentUpdates {
+                #if DEBUG
+                print("🎬 [LA] contentUpdate isBreak=\(c.state.isBreak) target=\(c.state.targetDate) stale=\(String(describing: c.staleDate)) t=\(Date())")
+                #endif
+            }
+            // Limpieza al terminar la secuencia
+            self?.observedActivityIds.remove(activity.id)
+        }
+        
+        Task { [weak self] in
+            for await s in activity.activityStateUpdates {
+                #if DEBUG
+                print("🎬 [LA] activityState → \(s) t=\(Date())")
+                #endif
+            }
+            self?.observedActivityIds.remove(activity.id)
+        }
+    }
+#endif
 
     // MARK: - Protocolo Anti-Zombie
 
@@ -1237,9 +1344,7 @@ class TimerViewModel: ObservableObject {
             return
         }
 
-        // Espejo: sólo consumimos comandos de Pomodoro. Los FREE_* los
-        // procesa FreeModeViewModel.
-        let owned: Set<String> = ["TOGGLE", "SKIP", "STOP"]
+        let owned: Set<String> = ["TOGGLE", "PAUSE", "RESUME", "SKIP", "STOP"]
         guard owned.contains(command) else {
             #if DEBUG
             print("🔵 [Timer] Ignora comando ajeno: \(command)")
@@ -1256,12 +1361,32 @@ class TimerViewModel: ObservableObject {
             return
         }
 
+        // Reconciliar ANTES de aplicar. Si la app estaba suspendida y la isla avanzó
+        // por effectiveState, el VM puede creer que sigue en focus con targetDate
+        // vencido. Un PAUSE sobre ese estado pausaría la fase equivocada.
+        if !isMirror, isRunning, let target = targetDate, target <= Date() {
+            cancelTimer()
+            guard reconcileExpiredPhases() else {
+                // El preset terminó por completo durante la suspensión.
+                return
+            }
+            startTicking(reusingTargetDate: true)
+        }
+
         withAnimation(.spring(response: 0.3, dampingFraction: 0.82)) {
             switch command {
-            case "TOGGLE": userToggleTimer()
-            case "SKIP":   userSkipNext()
-            case "STOP":   userStopAndReset()
-            default:       break
+            case "TOGGLE":
+                userToggleTimer()
+            case "PAUSE":
+                if isRunning { userToggleTimer() }
+            case "RESUME":
+                if !isRunning && isActive { userToggleTimer() }
+            case "SKIP":
+                userSkipNext()
+            case "STOP":
+                userStopAndReset()
+            default:
+                break
             }
         }
     }
@@ -1575,7 +1700,7 @@ class TimerViewModel: ObservableObject {
 
         if isMirror {
             if isMirroringActiveSession {
-                syncEngine?.sendMirrorCommand(.toggleTimer)
+                syncEngine?.sendMirrorCommand(isRunning ? .pauseTimer : .resumeTimer)
             } else {
                 Task { await self.unlinkAndStartOwnSession() }
             }
@@ -1673,11 +1798,11 @@ class TimerViewModel: ObservableObject {
     func userSelectSession(_ target: Int) {
         guard !isMirror, !isPresetFinished else { return }
         guard (1...totalSessions).contains(target) else { return }
-        guard target != currentSession || isBreak else { return }
+        guard !isBreak else { return }
+        guard target != currentSession else { return }
 
         let wasRunning = isRunning
         let wasActive = isActive
-        let wasBreak = isBreak
         let isForward = target > currentSession
 
         cancelTimer()
@@ -1685,24 +1810,10 @@ class TimerViewModel: ObservableObject {
         AudioManager.shared.keepAppAlive(enable: false)
 
         if isForward {
-            presetHasSkip = true
-            if wasActive {
-                // En break, el focus de la sesión actual ya estaba completado.
-                let firstSkipped = wasBreak ? currentSession + 1 : currentSession
-                if firstSkipped < target {
-                    for n in firstSkipped..<target {
-                        let skipped = SessionStore.shared.recordSkippedSession(
-                            presetName: activeConfig.name,
-                            focusMinutes: activeConfig.focus,
-                            sessionNumber: n,
-                            breakMinutes: activeConfig.breakTime,
-                            totalSessions: totalSessions,
-                            presetRunId: currentPresetRunId
-                        )
-                        pendingPresetRecordIds.append(skipped.id)
-                    }
-                }
-            }
+            invalidateCurrentPresetRunIfNeeded()
+            currentPresetRunId = UUID()
+            pendingPresetRecordIds.removeAll()
+            presetHasSkip = false
         } else {
             invalidateRecords(fromSession: target)
         }
@@ -1903,11 +2014,15 @@ class TimerViewModel: ObservableObject {
             pendingPresetRecordIds = ids
         }
 
-        killAllLiveActivities()
-
         let hasRunningState = wasRunning && targetTimestamp > 0
         let hasPausedState  = !wasRunning && savedSeconds > 0
-
+        
+        
+        
+        if hasRunningState || hasPausedState {
+            syncSystemUI() // actualiza la LA si existe, o la crea si estamos en foreground
+        }
+        
         guard hasRunningState || hasPausedState else {
             invalidateCurrentPresetRunIfNeeded()
             currentPresetRunId = UUID()
@@ -1917,9 +2032,13 @@ class TimerViewModel: ObservableObject {
 
         if let configData = defaults.data(forKey: "session_config"),
            let savedConfig = try? JSONDecoder().decode(PomodoroConfigDTO.self, from: configData) {
-            activeConfig = savedConfig
-            totalSessions = savedConfig.sessions
-            currentTheme = ThemeManager.getTheme(for: savedConfig.audio.noiseId)
+            
+            // 🚀 Sanitizamos la config restaurada
+            let safeConfig = savedConfig.sanitized()
+            
+            activeConfig = safeConfig
+            totalSessions = safeConfig.sessions
+            currentTheme = ThemeManager.getTheme(for: safeConfig.audio.noiseId)
         }
 
         self.isBreak = savedIsBreak
@@ -1929,7 +2048,9 @@ class TimerViewModel: ObservableObject {
         if hasRunningState {
             self.targetDate = Date(timeIntervalSince1970: targetTimestamp)
             self.isRunning = true
-            resumeTimerAfterReconciliation(savedSeconds: savedSeconds, checkForKill: true)
+            // Reconciliar por fechas siempre. iOS no distingue force-quit de system-kill
+            // y el heartbeat queda viejo al suspender. Priorizamos consistencia por fecha.
+            resumeTimerAfterReconciliation(savedSeconds: savedSeconds, checkForKill: false)
         } else {
             // ─── FIX: restaurar estado pausado ───
             isRunning = false
@@ -2095,6 +2216,12 @@ extension TimerViewModel: LocalSyncEngineDelegate {
         switch command {
         case .toggleTimer:
             toggleTimer()
+        case .pauseTimer where isRunning:
+            toggleTimer()
+        case .resumeTimer where !isRunning && isActive:
+            toggleTimer()
+        case .pauseTimer, .resumeTimer:
+            break
         case .skipNext:
             _ = skipToNextPhase(wasCompleted: false)
         case .skipPrevious:

@@ -1,15 +1,5 @@
 import SwiftUI
 
-// MARK: - Ecualizador conectado al TimerViewModel
-//
-// - Recibe el TimerViewModel y le aplica los cambios en vivo.
-// - Cambiar noiseId actualiza el tema visual (colores) sin resetear el cronómetro.
-// - Cambiar freqId NO toca el tema visual.
-// - Al cerrarse, llama a `onSave` para persistir en el repositorio de presets.
-// - Ahora es una vista overlay (no sheet) para permitir dismiss al tocar fuera en macOS.
-
-import SwiftUI
-
 struct EqualizerSheetView: View {
     var initialNoiseId: Int
     var initialFreqId: Int
@@ -18,13 +8,13 @@ struct EqualizerSheetView: View {
     var dimmedColor: Color
     var backgroundColor: Color
 
-    /// Se dispara cada vez que el usuario cambia ruido o frecuencia.
     var onNoiseChanged: (Int) -> Void
     var onFreqChanged: (Int) -> Void
-
-    /// Se dispara al cerrar (para persistir si aplica).
     var onSave: (() -> Void)? = nil
     var onDismiss: (() -> Void)? = nil
+
+    // 🚀 NUEVO: Observar el store para reactividad en tiempo real
+    @ObservedObject private var store = SessionStore.shared
 
     @State private var selectedNoiseId: Int
     @State private var selectedFreqId: Int
@@ -53,9 +43,12 @@ struct EqualizerSheetView: View {
         self.onSave = onSave
         self.onDismiss = onDismiss
 
-        _selectedNoiseId = State(initialValue: initialNoiseId)
+        // 🚀 NUEVO: Sanitizar el ID inicial por si estaba bloqueado
+        let safeNoiseId = UnlockableSoundCatalog.sanitize(initialNoiseId, wallet: SessionStore.shared.wallet)
+        
+        _selectedNoiseId = State(initialValue: safeNoiseId)
         _selectedFreqId  = State(initialValue: initialFreqId)
-        _noiseVolume = State(initialValue: Double(AudioManager.shared.getNoiseVolume(id: initialNoiseId)))
+        _noiseVolume = State(initialValue: Double(AudioManager.shared.getNoiseVolume(id: safeNoiseId)))
         _freqVolume  = State(initialValue: Double(AudioManager.shared.getFreqVolume(id: initialFreqId)))
     }
 
@@ -80,6 +73,14 @@ struct EqualizerSheetView: View {
         #if os(macOS)
         .onExitCommand { dismissWithSave() }
         #endif
+        // 🚀 NUEVO: Si el ID inicial cambió por fuera (ej. fallback), actualizamos la UI
+        .onChange(of: initialNoiseId) { _, newId in
+            let safeId = UnlockableSoundCatalog.sanitize(newId, wallet: store.wallet)
+            if selectedNoiseId != safeId {
+                selectedNoiseId = safeId
+                noiseVolume = Double(AudioManager.shared.getNoiseVolume(id: safeId))
+            }
+        }
     }
 
     private func dismissWithSave() {
@@ -146,11 +147,54 @@ struct EqualizerSheetView: View {
 
     private var noiseSelector: some View {
         let columns = Array(repeating: GridItem(.flexible(), spacing: 6), count: 3)
+        
+        // 🚀 Usamos el nuevo array unificado
+        let availableSounds = SoundOption.allAvailable(for: store.wallet)
+        
         return LazyVGrid(columns: columns, spacing: 6) {
-            ForEach(AmbientSound.selectable) { sound in
-                noiseButton(id: sound.rawValue, label: sound.shortName)
+            ForEach(availableSounds) { option in
+                soundButton(option: option)
             }
         }
+    }
+    
+    @ViewBuilder
+    private func soundButton(option: SoundOption) -> some View {
+        let isSelected = selectedNoiseId == option.id
+        let isSpecial = option.tier != nil
+        let tint = option.tier?.tintColor ?? accentColor
+        
+        Button {
+            selectNoise(id: option.id)
+        } label: {
+            Text(option.shortName)
+                .font(.system(size: 10, weight: .semibold))
+                .tracking(1)
+                .lineLimit(1)
+                .minimumScaleFactor(0.6)
+                .foregroundColor(isSelected ? .white : .white.opacity(0.7))
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 10)
+                .background(
+                    RoundedRectangle(cornerRadius: 8)
+                        // Solo se ve un fondo tenue si está seleccionado
+                        .fill(isSelected ? tint.opacity(0.12) : Color.clear)
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: 8)
+                        .stroke(
+                            isSelected ? tint : (isSpecial ? Color.clear : Color.white.opacity(0.1)),
+                            lineWidth: isSelected ? 1.2 : 1
+                        )
+                )
+                // 🚀 EL GLOW: Solo si es especial. Si no, es transparente.
+                .shadow(
+                    color: isSpecial ? tint.opacity(isSelected ? 0.6 : 0.15) : Color.clear,
+                    radius: isSelected ? 8 : 4,
+                    x: 0, y: 0
+                )
+        }
+        .buttonStyle(.plain)
     }
 
     private func noiseButton(id: Int, label: String) -> some View {
@@ -177,6 +221,77 @@ struct EqualizerSheetView: View {
         }
         .buttonStyle(.plain)
     }
+    
+    @ViewBuilder
+    private func unlockableNoiseButton(sound: UnlockableSound) -> some View {
+        let isSelected = selectedNoiseId == sound.id
+        
+        // Color característico del tier (si es gratis, usa el accent color por defecto)
+        let tint = sound.requiredTier?.tintColor ?? accentColor
+        let tierLabel = sound.requiredTier?.displayName ?? "FREE"
+        
+        Button {
+            selectNoise(id: sound.id)
+        } label: {
+            VStack(spacing: 4) {
+                // Fila superior: Ícono + Nombre de la canción
+                HStack(spacing: 4) {
+                    Image(systemName: "music.note")
+                        .font(.system(size: 8, weight: .black))
+                        .foregroundColor(tint.opacity(isSelected ? 1.0 : 0.6))
+                    
+                    Text(sound.name)
+                        .font(.system(size: 9, weight: .bold))
+                        .tracking(0.5)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.6)
+                        .foregroundColor(isSelected ? .white : .white.opacity(0.85))
+                }
+                
+                // Fila inferior: Etiqueta del Tier (Premium Retro)
+                Text(tierLabel)
+                    .font(.system(size: 7, weight: .heavy))
+                    .tracking(1.5)
+                    .foregroundColor(tint.opacity(isSelected ? 0.9 : 0.4))
+            }
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 7)
+            .background(
+                RoundedRectangle(cornerRadius: 8)
+                    .fill(
+                        isSelected
+                        ? tint.opacity(0.12) // Fondo tintado al seleccionar
+                        : Color.white.opacity(0.03) // Fondo sutil si no
+                    )
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 8)
+                    .stroke(
+                        isSelected ? tint : tint.opacity(0.2), // Borde sólido si está seleccionado, sutil si no
+                        lineWidth: isSelected ? 1.2 : 0.5
+                    )
+            )
+            .overlay(
+                // Reflejo metálico sutil en la parte superior (solo si está seleccionado)
+                RoundedRectangle(cornerRadius: 8)
+                    .fill(
+                        LinearGradient(
+                            colors: [.white.opacity(isSelected ? 0.1 : 0), .clear],
+                            startPoint: .top,
+                            endPoint: .center
+                        )
+                    )
+                    .allowsHitTesting(false)
+            )
+            // Efecto Glow Premium (resplandor exterior)
+            .shadow(
+                color: tint.opacity(isSelected ? 0.45 : 0.1),
+                radius: isSelected ? 8 : 4,
+                x: 0, y: 0
+            )
+        }
+        .buttonStyle(.plain)
+    }
 
     private func selectNoise(id: Int) {
         if selectedNoiseId == id {
@@ -185,9 +300,12 @@ struct EqualizerSheetView: View {
             onNoiseChanged(0)
             return
         }
-        selectedNoiseId = id
-        noiseVolume = Double(AudioManager.shared.getNoiseVolume(id: id))
-        onNoiseChanged(id)
+        
+        // 🚀 NUEVO: Sanitizar antes de seleccionar (por seguridad)
+        let safeId = UnlockableSoundCatalog.sanitize(id, wallet: store.wallet)
+        selectedNoiseId = safeId
+        noiseVolume = Double(AudioManager.shared.getNoiseVolume(id: safeId))
+        onNoiseChanged(safeId)
     }
 
     // MARK: - Freq

@@ -21,7 +21,7 @@ import Foundation
 
 // MARK: - Tier
 
-enum CalendarColorTier: Equatable, Comparable {
+nonisolated enum CalendarColorTier: Equatable, Comparable {
     case empty       // sin records
     case noFocus     // con records pero sin focus completado (todos skip/interrupt)
     case level1
@@ -49,7 +49,7 @@ enum CalendarColorTier: Equatable, Comparable {
 }
 // MARK: - Thresholds
 
-struct CalendarColorThresholds: Equatable {
+nonisolated struct CalendarColorThresholds: Equatable {
     let p25: Int
     let p50: Int
     let p75: Int
@@ -65,7 +65,7 @@ struct CalendarColorThresholds: Equatable {
 
 // MARK: - Calculator
 
-enum CalendarColorCalculator {
+nonisolated enum CalendarColorCalculator {
 
     /// Mínimo de días con actividad para activar el modo dinámico.
     static let minDaysForDynamic = 7

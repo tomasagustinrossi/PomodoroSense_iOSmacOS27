@@ -98,9 +98,9 @@ struct CurrencyWalletAddTests {
         w.add(10, to: .silver)   // cap = 500
         #expect(w.silver == 500)
 
-        w.gold = 195
-        w.add(10, to: .gold)     // cap = 200
-        #expect(w.gold == 200)
+        w.gold = 495
+        w.add(10, to: .gold)     // cap = 500
+        #expect(w.gold == 500)
     }
 }
 
@@ -156,19 +156,16 @@ struct CurrencyWalletUnlockTests {
         #expect(w.isUnlocked(.silver) == true)
     }
 
-    @Test("Gold se desbloquea cuando silver está maxeado")
-    func goldUnlocksWhenSilverMaxed() {
+    @Test("Gold se desbloquea con streak >= 60")
+    func goldUnlocksWithStreak() {
         var w = CurrencyWallet()
-        w.unlockedTiers.insert(.silver)
 
-        // Con silver a 499, gold sigue bloqueado
-        w.silver = 499
-        w.reevaluateUnlocks(streakDays: 30)
+        // Con racha 59, gold sigue bloqueado
+        w.reevaluateUnlocks(streakDays: 59)
         #expect(w.isUnlocked(.gold) == false)
 
-        // Al llegar a 500, gold se desbloquea
-        w.silver = 500
-        w.reevaluateUnlocks(streakDays: 30)
+        // Al llegar a 60, gold se desbloquea
+        w.reevaluateUnlocks(streakDays: 60)
         #expect(w.isUnlocked(.gold) == true)
     }
 
@@ -217,7 +214,7 @@ struct CurrencyWalletActiveTierTests {
         w.unlockedTiers = [.bronze, .silver, .gold]
         w.bronze = 1000
         w.silver = 500
-        w.gold = 200   // maxeado
+        w.gold = 500   // maxeado
         #expect(w.activeTier == .gold)
     }
 }

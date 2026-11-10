@@ -15,8 +15,9 @@ final class AudioManager: AudioEngineProtocol {
     private var loadedFiles: [Int: AVAudioFile] = [:]     // cache por soundId
     private var currentAmbienceId: Int?                    // qué archivo está sonando
     private var ambienceIsPrimed = false
-    private var ownedBGPlayer: AVAudioPlayer?
-    private var shopBGPlayer: AVAudioPlayer?
+    private let shopBGM = BGMTrack(volumeKey: "shop_bgm_volume")
+    private let ownedBGM = BGMTrack(volumeKey: "owned_bgm_volume")
+    private var allBGM: [BGMTrack] { [shopBGM, ownedBGM] }
 
     // SFX: un player por efecto, reutilizado (antes se creaba y decodificaba uno en cada disparo,
     // incluido el countdown que suena cada segundo en los últimos 10 s).
@@ -105,7 +106,11 @@ final class AudioManager: AudioEngineProtocol {
     @discardableResult
     private func startAmbiencePlayer() -> Bool {
         do {
-            try ambiencePlayerNode.playAudio()
+            if #available(iOS 27.0, *) {
+                try ambiencePlayerNode.playAudio()
+            } else {
+                // Fallback on earlier versions
+            }
             return true
         } catch {
             print("Error iniciando el player de ambiente: \(error.localizedDescription)")
@@ -118,18 +123,33 @@ final class AudioManager: AudioEngineProtocol {
     private func loadFile(for soundId: Int) -> AVAudioFile? {
         if let cached = loadedFiles[soundId] { return cached }
 
-        guard let fileName = AmbientSound.from(id: soundId).fileName,
-              let url = Bundle.main.url(forResource: fileName, withExtension: Self.ambienceFileExtension) else {
-            print("⚠️ Archivo '\(AmbientSound.from(id: soundId).fileName ?? "?")' no encontrado en el bundle.")
-            return nil
+        var fileName: String? = nil
+        
+        // 1. Prioridad al catálogo de canciones
+        if let unlockable = UnlockableSoundCatalog.all.first(where: { $0.id == soundId }) {
+            fileName = unlockable.fileName
+        } else {
+            // 2. Fallback a los ruidos normales
+            fileName = AmbientSound.from(id: soundId).fileName
         }
 
+        guard let fileName = fileName else { return nil }
+        
+        var foundURL: URL?
+        for ext in ["m4a", "mp3", "wav"] {
+            if let url = Bundle.main.url(forResource: fileName, withExtension: ext) {
+                foundURL = url
+                break
+            }
+        }
+        
+        guard let url = foundURL else { return nil }
+
         do {
-            let file = try AVAudioFile(forReading: url)  // streaming, no carga a RAM
+            let file = try AVAudioFile(forReading: url)
             loadedFiles[soundId] = file
             return file
         } catch {
-            print("Error cargando \(fileName): \(error.localizedDescription)")
             return nil
         }
     }
@@ -310,6 +330,12 @@ final class AudioManager: AudioEngineProtocol {
         if UserDefaults.standard.object(forKey: key) != nil {
             return UserDefaults.standard.float(forKey: key)
         }
+        
+        // Si es una canción desbloqueable, volumen por defecto
+        if UnlockableSoundCatalog.all.contains(where: { $0.id == id }) {
+            return 0.65
+        }
+        
         switch AmbientSound.from(id: id) {
         case .brown:  return 0.70
         case .pink:   return 0.60
@@ -358,21 +384,26 @@ final class AudioManager: AudioEngineProtocol {
     // MARK: - Ambiente (implementación del protocolo)
 
     func playBackground(noiseId: Int, freqId: Int) {
+        // --- NUEVO: Sanitizar el ID ---
+        let safeNoiseId = UnlockableSoundCatalog.sanitize(noiseId, wallet: SessionStore.shared.wallet)
+        let isUnlockable = UnlockableSoundCatalog.all.contains(where: { $0.id == safeNoiseId })
+        // -------------------------------
+
         // Prioridad: el cronómetro pisa la música de la tienda y la colección.
         stopShopBGM()
         stopOwnedBGM()
         
-        let sound = AmbientSound.from(id: noiseId)
+        let sound = AmbientSound.from(id: safeNoiseId) // <-- Usar safeNoiseId
 
-        // 1) Ambiente basado en archivo
-        if sound.isFileBased {
-            playAmbience(soundId: noiseId)
+        // 1) Ambiente basado en archivo o canción desbloqueable
+        if sound.isFileBased || isUnlockable { // <-- Agregar isUnlockable
+            playAmbience(soundId: safeNoiseId) // <-- Usar safeNoiseId
         } else {
             stopAmbience()
         }
 
-        // 2) Binaural + (opcional) ruido de color procedural
-        let binauralNoiseId = sound.isFileBased ? 0 : noiseId
+        // 2) Binaural + ruido procedural
+        let binauralNoiseId = (sound.isFileBased || isUnlockable) ? 0 : safeNoiseId // <-- Usar safeNoiseId
         let hasBinaural = freqId != 0
         let hasColorNoise = (1...4).contains(binauralNoiseId)
 
@@ -380,14 +411,14 @@ final class AudioManager: AudioEngineProtocol {
             binauralManager.play(
                 noiseId: binauralNoiseId,
                 brainwaveDifference: hasBinaural ? brainwaveDifference(for: freqId) : nil,
-                noiseVolume: getNoiseVolume(id: noiseId),
+                noiseVolume: getNoiseVolume(id: safeNoiseId), // <-- Usar safeNoiseId
                 toneVolume: hasBinaural ? getFreqVolume(id: freqId) : 0
             )
         } else {
             binauralManager.stop()
         }
 
-        currentNoiseId = noiseId
+        currentNoiseId = safeNoiseId // <-- Guardar safeNoiseId
         currentFreqId = freqId
     }
 
@@ -460,104 +491,44 @@ final class AudioManager: AudioEngineProtocol {
     
     // MARK: - Música de la Tienda (Premium)
     
+    // MARK: - Gestión Central de BGM
+    
+    /// Detiene todas las músicas de fondo excepto la que se le pasa.
+    private func stopAllBGM(except keep: BGMTrack? = nil) {
+        for track in allBGM where track !== keep {
+            track.stop()
+        }
+    }
+
+    // MARK: - Tienda
     func playShopBGM() {
         guard !isTimerAudioPlaying else { return }
-        guard shopBGPlayer == nil else { return }
-        guard let url = Bundle.main.url(forResource: "shop_theme", withExtension: "mp3") else { return }
-        
-        do {
-            shopBGPlayer = try AVAudioPlayer(contentsOf: url)
-            shopBGPlayer?.numberOfLoops = -1
-            
-            // Leer el volumen guardado específico de la tienda (por defecto 0.4)
-            let savedVolume = UserDefaults.standard.object(forKey: "shop_bgm_volume") as? Float ?? 0.4
-            
-            shopBGPlayer?.volume = 0
-            Task { try? await AudioPlatform.activateSession(mixWithOthers: true) }
-            shopBGPlayer?.play()
-            shopBGPlayer?.setVolume(savedVolume, fadeDuration: 1.5)
-        } catch {
-            print("Error al reproducir la música de la tienda: \(error)")
-        }
+        stopAllBGM(except: shopBGM)
+        shopBGM.play(.shop)
     }
     
-    // Nueva función para actualizar el volumen en vivo
-    func setShopBGMVolume(_ volume: Float) {
-        shopBGPlayer?.setVolume(volume, fadeDuration: 0.1)
-    }
-    
-    func stopShopBGM() {
-        guard let player = shopBGPlayer else { return }
-        
-        // Fade-out de 1.5 segundos
-        player.setVolume(0, fadeDuration: 1.5)
-        
-        // Esperamos a que termine el fade antes de destruirlo
-        DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
-            player.stop()
-            self.shopBGPlayer = nil
-        }
-    }
-    
-    func pauseShopBGM() {
-        shopBGPlayer?.pause()
-    }
-    
+    func setShopBGMVolume(_ volume: Float) { shopBGM.setVolume(volume) }
+    func stopShopBGM() { shopBGM.stop() }
+    func pauseShopBGM() { shopBGM.pause() }
     func resumeShopBGM() {
         guard !isTimerAudioPlaying else { return }
-        // Si no había sido creado (por ejemplo, si el usuario entró directo a pausar antes de que suene)
-        if shopBGPlayer == nil {
-            playShopBGM()
-        } else {
-            shopBGPlayer?.play()
-        }
+        stopAllBGM(except: shopBGM)
+        shopBGM.resume()
     }
     
-    // MARK: - Música de la Colección (Premium)
-    
+    // MARK: - Colección
     func playOwnedBGM() {
         guard !isTimerAudioPlaying else { return }
-        guard ownedBGPlayer == nil else { return }
-        // ⚠️ ACÁ PONÉS EL NOMBRE DE TU ARCHIVO DE AUDIO PARA LA COLECCIÓN
-        guard let url = Bundle.main.url(forResource: "owned_theme", withExtension: "mp3") else { return }
-        
-        do {
-            ownedBGPlayer = try AVAudioPlayer(contentsOf: url)
-            ownedBGPlayer?.numberOfLoops = -1
-            
-            let savedVolume = UserDefaults.standard.object(forKey: "owned_bgm_volume") as? Float ?? 0.4
-            ownedBGPlayer?.volume = 0
-            Task { try? await AudioPlatform.activateSession(mixWithOthers: true) }
-            ownedBGPlayer?.play()
-            ownedBGPlayer?.setVolume(savedVolume, fadeDuration: 1.5)
-        } catch {
-            print("Error al reproducir la música de la colección: \(error)")
-        }
+        stopAllBGM(except: ownedBGM)
+        ownedBGM.play(.owned)
     }
     
-    func stopOwnedBGM() {
-        guard let player = ownedBGPlayer else { return }
-        player.setVolume(0, fadeDuration: 1.5)
-        DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
-            player.stop()
-            self.ownedBGPlayer = nil
-        }
-    }
-    
-    func pauseOwnedBGM() {
-        ownedBGPlayer?.pause()
-    }
-    
+    func setOwnedBGMVolume(_ volume: Float) { ownedBGM.setVolume(volume) }
+    func stopOwnedBGM() { ownedBGM.stop() }
+    func pauseOwnedBGM() { ownedBGM.pause() }
     func resumeOwnedBGM() {
         guard !isTimerAudioPlaying else { return }
-        if ownedBGPlayer == nil {
-            playOwnedBGM()
-        } else {
-            ownedBGPlayer?.play()
-        }
-    }
-    
-    func setOwnedBGMVolume(_ volume: Float) {
-        ownedBGPlayer?.setVolume(volume, fadeDuration: 0.1)
+        stopAllBGM(except: ownedBGM)
+        ownedBGM.resume()
     }
 }

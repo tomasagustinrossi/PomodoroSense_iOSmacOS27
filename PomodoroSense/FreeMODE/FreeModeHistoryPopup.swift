@@ -208,10 +208,25 @@ struct FreeModeHistoryPopup: View {
         if h > 0 { return "\(h)h \(m)m" }
         return "\(m)m"
     }
+    
+    private enum Fmt {
+        static let date: DateFormatter = {
+            let f = DateFormatter()
+            f.setLocalizedDateFormatFromTemplate("ddMMyy")
+            return f
+        }()
+        static let time: DateFormatter = {
+            let f = DateFormatter()
+            f.timeStyle = .short
+            f.dateStyle = .none
+            return f
+        }()
+    }
 
     private func formatDateRange(_ session: FreeModeSession) -> String {
-        let fmt = DateFormatter()
-        fmt.dateFormat = "HH:mm"
-        return "\(fmt.string(from: session.startedAt)) – \(fmt.string(from: session.endedAt))"
+        let d = Fmt.date.string(from: session.startedAt)
+        let s = Fmt.time.string(from: session.startedAt)
+        let e = Fmt.time.string(from: session.endedAt)
+        return "\(d)  ·  \(s) – \(e)"
     }
 }

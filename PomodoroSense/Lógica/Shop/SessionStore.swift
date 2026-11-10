@@ -35,23 +35,24 @@ final class SessionStore: ObservableObject {
     }
 
 #if DEBUG
-/// Borra todos los datos persistidos para arrancar de cero en el modo debug.
 private func wipeDebugState() {
-    let keysToWipe = [
-        recordsKey, reportsKey, userKey, goalsKey, "Pomodoro_Currency_Wallet",
-        // Agregamos las claves de la tienda y ajustes:
-        "shop_has_discovered_gold",
-        "shop_bgm_is_playing",
-        "mirror_mode_enabled",
-        "sfx_volume",
-        "Selected_Preset_Id"
-    ]
-    keysToWipe.forEach { defaults.removeObject(forKey: $0) }
+    // 1. Borrar TODOS los UserDefaults de la app
+    if let domain = Bundle.main.bundleIdentifier {
+        UserDefaults.standard.removePersistentDomain(forName: domain)
+        UserDefaults.standard.synchronize()
+    }
     
-    // También limpiamos la sesión en curso
+    // 2. Borrar los UserDefaults del App Group (Widgets)
+    let appGroupId = "group.com.tomiirossi.PomodoroSense"
+    if let appGroup = UserDefaults(suiteName: appGroupId) {
+        appGroup.removePersistentDomain(forName: appGroupId)
+        appGroup.synchronize()
+    }
+    
+    // 3. Limpiar la sesión en curso
     TimerViewModel.clearPersistedSessionKeys()
     
-    print("🧹 [Debug] Base de datos, tienda y ajustes reseteados a cero.")
+    print("🧹 [Debug] Memoria borrada por completo. Lienzo en blanco.")
 }
 #endif
 

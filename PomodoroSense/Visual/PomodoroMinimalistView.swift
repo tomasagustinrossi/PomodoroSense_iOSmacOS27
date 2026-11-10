@@ -21,12 +21,18 @@ struct PomodoroMinimalistView: View {
     /// PresetsViewModel inyectado desde `PomodoroSenseApp`.
     @ObservedObject var presetsVM: PresetsViewModel
     @ObservedObject var freeModeVM: FreeModeViewModel
+    @ObservedObject private var store = SessionStore.shared
 
     @Environment(\.scenePhase) var scenePhase
 
     @State private var configToEdit: PomodoroConfigDTO? = nil
     @State private var pendingSelectionId: UUID? = nil
     @State private var currentScreen: AppScreen = .savedPresets
+    
+    // 🚀 PROPIEDAD COMPUTADA (Reactiva)
+    var availableSounds: [SoundOption] {
+        SoundOption.allAvailable(for: store.wallet)
+    }
     
     
 
@@ -174,7 +180,9 @@ struct PomodoroMinimalistView: View {
                 .zIndex(99)
             }
         }
-        .id(currentScreen)
+        // Conservar la identidad del contenedor evita reiniciar tareas y estado de
+        // overlays cada vez que se cambia de pantalla; el `switch` ya actualiza
+        // únicamente el contenido que corresponde a `currentScreen`.
         // En macOS, el mínimo debe cubrir el layout HStack de TimerSetup
         // (320 + 350 + spacings + padding ≈ 780). Sin esto, la ventana se
         // achica y corta los bloques.

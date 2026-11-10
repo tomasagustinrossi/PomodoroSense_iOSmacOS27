@@ -103,4 +103,11 @@ struct PomodoroSenseApp: App {
         .windowResizability(.contentMinSize)
 #endif
     }
+    
+    init() {
+            #if DEBUG
+            // 🚀 Forzamos la validación del catálogo al arrancar
+            _ = UnlockableSoundCatalog.validateIDs
+            #endif
+        }
 }

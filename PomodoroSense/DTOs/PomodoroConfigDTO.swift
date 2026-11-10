@@ -29,3 +29,15 @@ struct AudioConfigDTO: Codable, Equatable {
     var noiseId: Int
     var freqId: Int
 }
+
+extension PomodoroConfigDTO {
+    /// Devuelve una copia segura de la configuración, sanitizando el `noiseId`.
+    func sanitized() -> Self {
+        var copy = self
+        copy.audio.noiseId = UnlockableSoundCatalog.sanitize(
+            self.audio.noiseId,
+            wallet: SessionStore.shared.wallet
+        )
+        return copy
+    }
+}

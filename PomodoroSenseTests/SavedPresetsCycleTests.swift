@@ -32,6 +32,10 @@ struct SavedPresetsCycleTests {
         current = SavedPresetsKeyboard.cycle(from: current, forward: true)
         #expect(current == .navSync)
         current = SavedPresetsKeyboard.cycle(from: current, forward: true)
+        #expect(current == .navFreeMode)
+        current = SavedPresetsKeyboard.cycle(from: current, forward: true)
+        #expect(current == .navShop)
+        current = SavedPresetsKeyboard.cycle(from: current, forward: true)
         #expect(current == .navPlus)
         current = SavedPresetsKeyboard.cycle(from: current, forward: true)
         #expect(current == .presetList, "Vuelve al inicio")
@@ -42,6 +46,10 @@ struct SavedPresetsCycleTests {
         var current: SavedPresetsFocus? = .presetList
         current = SavedPresetsKeyboard.cycle(from: current, forward: false)
         #expect(current == .navPlus)
+        current = SavedPresetsKeyboard.cycle(from: current, forward: false)
+        #expect(current == .navShop)
+        current = SavedPresetsKeyboard.cycle(from: current, forward: false)
+        #expect(current == .navFreeMode)
         current = SavedPresetsKeyboard.cycle(from: current, forward: false)
         #expect(current == .navSync)
     }

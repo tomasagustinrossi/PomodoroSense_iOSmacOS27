@@ -59,6 +59,9 @@ struct MasterTimerState: Codable, Sendable, Equatable {
 /// Acciones que el usuario presiona en el dispositivo Mirror.
 enum MirrorCommand: String, Codable, Sendable {
     case toggleTimer
+    /// Transiciones explícitas para que una retransmisión no invierta el estado.
+    case pauseTimer
+    case resumeTimer
     case skipNext
     case skipPrevious
     case stop
