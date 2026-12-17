@@ -10,6 +10,8 @@ enum AppScreen {
     case freeMode
     case shop
     case ownedItems
+    case credits
+    case tickDown  
 }
 
 struct PomodoroMinimalistView: View {
@@ -21,6 +23,7 @@ struct PomodoroMinimalistView: View {
     /// PresetsViewModel inyectado desde `PomodoroSenseApp`.
     @ObservedObject var presetsVM: PresetsViewModel
     @ObservedObject var freeModeVM: FreeModeViewModel
+    @ObservedObject var tickDownVM: TickDownViewModel
     @ObservedObject private var store = SessionStore.shared
 
     @Environment(\.scenePhase) var scenePhase
@@ -86,6 +89,15 @@ struct PomodoroMinimalistView: View {
                         }
                     }
                 )
+            case .tickDown:
+                TickDownView(
+                    viewModel: tickDownVM,
+                    onBack: {
+                        withAnimation(HIGMotion.navigate) {
+                            currentScreen = .savedPresets
+                        }
+                    }
+                )
                 
             case .shop:
                 ShopView(
@@ -108,7 +120,16 @@ struct PomodoroMinimalistView: View {
                         }
                     }
                 )
-
+            
+            case .credits:
+                CreditsView(
+                    onBack: {
+                        withAnimation(HIGMotion.navigate) {
+                            currentScreen = .savedPresets
+                        }
+                    }
+                )
+                
             case .timerSetup:
                 PomodoroSettingsView(
                     initialConfig: configToEdit,
@@ -129,6 +150,7 @@ struct PomodoroMinimalistView: View {
                     }
                 )
             }
+            
 
             // ─── Popup de reward: fuera del switch, dentro del ZStack ───
             if let reward = timerViewModel.sessionReward {
@@ -175,6 +197,7 @@ struct PomodoroMinimalistView: View {
 
                         Spacer()
                     }
+                    
                 }
                 .transition(.move(edge: .top).combined(with: .opacity))
                 .zIndex(99)
@@ -348,7 +371,7 @@ struct MainTimerScreen: View {
             }
             .opacity(0)
             .frame(width: 0, height: 0)
-
+            
             // MARK: - Atajos de Teclado Globales
             //
             // Space, Return y P → toggle (play/pause).
@@ -361,14 +384,14 @@ struct MainTimerScreen: View {
             }
             .opacity(0)
             .frame(width: 0, height: 0)
-
+            
             activeBackground
                 .ignoresSafeArea()
                 .animation(HIGMotion.phase, value: timerVM.isBreak)
                 .animation(HIGMotion.phase, value: timerVM.currentTheme.noiseName)
-
+            
             VStack {
-
+                
                 TopHeaderView(
                     isBreak: timerVM.isBreak,
                     accentColor: activeDimmed,
@@ -376,9 +399,17 @@ struct MainTimerScreen: View {
                     focusTime: timerVM.activeConfig.focus,
                     breakTime: timerVM.activeConfig.breakTime
                 )
-
+                
                 HStack {
                     Spacer()
+                    
+                    #if os(macOS)
+                    MuteButtonView(
+                        activeColor: activeDimmed.opacity(0.5),
+                        mutedColor: activeDimmed.opacity(0.25)
+                    )
+                    #endif
+                    
                     Button(action: {
                         Haptics.selection()
                         withAnimation(HIGMotion.overlay) { showEqualizer = true }
@@ -392,9 +423,9 @@ struct MainTimerScreen: View {
                     .buttonStyle(.pressable)
                 }
                 .padding(.top, -5)
-
+                
                 Spacer(minLength: 10)
-
+                
                 HStack(spacing: isPortrait ? 5 : 20) {
                     Button(action: {
                         guard !isAnyPopupOpen else { return }
@@ -416,7 +447,7 @@ struct MainTimerScreen: View {
                     .scaleEffect(timerVM.isRunning ? 0.9 : 1.0)
                     .opacity(timerVM.isRunning ? 0.0 : 1.0)
                     .animation(HIGMotion.state, value: timerVM.isRunning)
-
+                    
                     CenterTimerView(
                         timerVM: timerVM,
                         accentColor: activeAccent,
@@ -425,7 +456,7 @@ struct MainTimerScreen: View {
                     )
                     .scaleEffect(timerVM.isRunning ? 0.96 : 1.0)
                     .animation(HIGMotion.state, value: timerVM.isRunning)
-
+                    
                     Button(action: {
                         guard !isAnyPopupOpen else { return }
                         Haptics.selection()
@@ -447,35 +478,35 @@ struct MainTimerScreen: View {
                     .opacity(timerVM.isRunning ? 0.0 : 1.0)
                     .animation(HIGMotion.state, value: timerVM.isRunning)
                 }
-
+                
                 Spacer(minLength: 10)
                 
                 BottomProgressView(
-                                    totalSessions: timerVM.totalSessions,
-                                    currentSession: timerVM.currentSession,
-                                    isBreak: timerVM.isBreak,
-                                    accentColor: activeAccent,
-                                    dimmedColor: activeDimmed,
-                                    totalTimeLeft: timerVM.totalTimeRemainingString,
-                                    onSelectSession: { n in
-                                        timerVM.userSelectSession(n)
-                                    }
-                                )
+                    totalSessions: timerVM.totalSessions,
+                    currentSession: timerVM.currentSession,
+                    isBreak: timerVM.isBreak,
+                    accentColor: activeAccent,
+                    dimmedColor: activeDimmed,
+                    totalTimeLeft: timerVM.totalTimeRemainingString,
+                    onSelectSession: { n in
+                        timerVM.userSelectSession(n)
+                    }
+                )
             }
             .padding(isPortrait ? 16 : 40)
         }
         // MARK: - Flecha de Retorno
         .overlay {
-            #if os(iOS)
+#if os(iOS)
             GeometryReader { geo in
                 returnButton
                     .position(x: geo.size.width * 0.25,
                               y: geo.size.height * 0.75)
             }
-            #else
+#else
             returnButton
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: returnAlignment)
-            #endif
+#endif
         }
         // HOJA DEL ECUALIZADOR
         .overlay {
@@ -483,7 +514,7 @@ struct MainTimerScreen: View {
                 equalizerOverlay()   // ← Llamada al método
             }
         }
-        #if os(macOS)
+#if os(macOS)
         .onExitCommand {
             if showEqualizer {
                 withAnimation(HIGMotion.overlay) {
@@ -493,9 +524,12 @@ struct MainTimerScreen: View {
                 onNavigate?(.savedPresets)
             }
         }
-        .scrollWheelBack {
-            if !isAnyPopupOpen { onNavigate?(.savedPresets) }
-        }
+        // ✅ NUEVO
+.scrollWheelVertical(
+    isEnabled: !isAnyPopupOpen,
+    threshold: 300,
+    action: { onNavigate?(.savedPresets) }
+)
         #endif
         .contentShape(Rectangle())
         .gesture(
@@ -699,7 +733,8 @@ struct PomodoroMinimalistView_Previews: PreviewProvider {
         PomodoroMinimalistView(
             timerViewModel: TimerViewModel(),
             presetsVM: PresetsViewModel(repository: UserDefaultsPomodoroRepository()),
-            freeModeVM: FreeModeViewModel() // <-- CORREGIDO ACÁ
+            freeModeVM: FreeModeViewModel(),
+            tickDownVM: TickDownViewModel()
         )
         .frame(width: 1000, height: 700)
     }

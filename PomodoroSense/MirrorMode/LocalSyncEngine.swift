@@ -636,6 +636,8 @@ final class LocalSyncEngine {
         } else {
             finalRole = currentRole
         }
+        
+        reconnectAttempts = 0
 
         currentRole = finalRole
 
@@ -644,7 +646,7 @@ final class LocalSyncEngine {
         isStandby = false
 
         let peer = activePeerEndpoint ?? .hostPort(host: "unknown", port: 0)
-        print("🤝 [Engine] Handshake OK — peer='\(peerName)' role=\(finalRole.rawValue)")
+        
         connectedPeerName = peerName
         currentState = .connected(peer: peer, role: finalRole, peerName: peerName)
     }
@@ -653,22 +655,33 @@ final class LocalSyncEngine {
 
     /// Vuelve a anunciarse y/o buscar (según el modo) mientras el usuario siga queriendo sync.
     /// Se agrega un jitter para que los dos lados no reinicien exactamente al mismo tiempo.
+    private var reconnectAttempts = 0
+    private static let maxBackoff: Duration = .seconds(60)
+
     private func scheduleReconnect(after delay: Duration = .seconds(2)) {
         guard wantsSync else { return }
+        reconnectAttempts += 1
+
+        let backoff: Duration
+        switch reconnectAttempts {
+        case 1:  backoff = .seconds(2)
+        case 2:  backoff = .seconds(4)
+        case 3:  backoff = .seconds(8)
+        case 4:  backoff = .seconds(16)
+        case 5:  backoff = .seconds(30)
+        default: backoff = Self.maxBackoff  // topado a 60s, nunca se rinde
+        }
 
         let jitter = Duration.milliseconds(Int.random(in: 0...800))
-
         reconnectTask?.cancel()
         reconnectTask = Task { [weak self] in
-            try? await Task.sleep(for: delay + jitter)
+            try? await Task.sleep(for: backoff + jitter)
             guard !Task.isCancelled, let self, self.wantsSync else { return }
-
             self.teardown()
-            do {
-                try self.restartDiscovery()
-            } catch {
+            do { try self.restartDiscovery() }
+            catch {
                 self.currentState = .error(error)
-                self.scheduleReconnect(after: .seconds(5))
+                self.scheduleReconnect()
             }
         }
     }

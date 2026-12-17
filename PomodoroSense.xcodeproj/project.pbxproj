@@ -179,11 +179,11 @@
 				"Lógica/Shop/ShopManifest.swift",
 				"Lógica/Shop/VectorWalletView.swift",
 				"Lógica/SoundConfig/AudioEngineProtocol.swift",
-				"Lógica/SoundConfig/AudioManager.swift",
 				"Lógica/SoundConfig/AudioPlatform.swift",
 				"Lógica/SoundConfig/BGM.swift",
 				"Lógica/SoundConfig/BGMTrack.swift",
 				"Lógica/SoundConfig/BinauralManager.swift",
+				"Lógica/SoundConfig/MuteManager.swift",
 				"Lógica/SoundConfig/SoundOption.swift",
 				"Lógica/SoundConfig/UnlockableSound.swift",
 				MirrorMode/SyncKeepAlive.swift,
@@ -248,6 +248,11 @@
 			path = Sounds;
 			sourceTree = "<group>";
 		};
+		66C4DF7F30AF6DC300924A9B /* SimpleTickDown */ = {
+			isa = PBXFileSystemSynchronizedRootGroup;
+			path = SimpleTickDown;
+			sourceTree = "<group>";
+		};
 /* End PBXFileSystemSynchronizedRootGroup section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -281,6 +286,7 @@
 		661B06443072DF53000890AC = {
 			isa = PBXGroup;
 			children = (
+				66C4DF7F30AF6DC300924A9B /* SimpleTickDown */,
 				66D71434309E45720009F0A1 /* PomodoroWidgetExtension.entitlements */,
 				6654A609307D99FB00E391C3 /* PomodoroWidgetMacExtension.entitlements */,
 				66888905307DDF93004536D5 /* Sounds */,
@@ -350,6 +356,7 @@
 				661B064F3072DF53000890AC /* PomodoroSense */,
 				6654A60A307D9A6600E391C3 /* PomodoroWidgets */,
 				66888905307DDF93004536D5 /* Sounds */,
+				66C4DF7F30AF6DC300924A9B /* SimpleTickDown */,
 			);
 			name = PomodoroSense;
 			productName = PomodoroSense;

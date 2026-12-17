@@ -54,7 +54,7 @@ enum UnlockableSoundCatalog {
     
     /// Devuelve el ID seguro. Si está bloqueado o falta el archivo, devuelve 0.
     static func sanitize(_ id: Int, wallet: CurrencyWallet) -> Int {
-        guard let s = all.first(where: { $0.id == id }) else { return id } // No es una canción
+        guard let s = all.first(where: { $0.id == id}) else { return id } // No es una canción
         
         guard existingIDs.contains(id) else { return 0 } // No existe el archivo
         

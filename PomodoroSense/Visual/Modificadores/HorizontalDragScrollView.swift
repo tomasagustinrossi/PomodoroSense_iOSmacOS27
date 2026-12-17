@@ -1,3 +1,11 @@
+//
+//  HorizontalDragScrollView.swift
+//  PomodoroSense
+//
+//  Created by Tomas Rossi on 19/11/2026.
+//
+
+
 #if os(macOS)
 import SwiftUI
 import AppKit

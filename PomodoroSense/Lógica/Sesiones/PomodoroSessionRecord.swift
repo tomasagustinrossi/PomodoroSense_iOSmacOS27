@@ -11,8 +11,13 @@ nonisolated struct PomodoroSessionRecord: Codable, Identifiable, Hashable {
     // MARK: - Identidad
 
     let id: UUID
-    /// UUID del dispositivo que creó el record.
-    let ownerDeviceId: UUID
+    var ownerDeviceId: UUID
+    
+    /// Sentinela para records legacy (JSON pre-sync). Determinístico.
+    /// Da determinismo a `Hashable`/`Equatable` de records viejos.
+    nonisolated static let legacyOwnerId = UUID(
+        uuidString: "00000000-0000-0000-0000-000000000000"
+    )!
 
     // MARK: - Tiempo
 
@@ -88,7 +93,8 @@ nonisolated struct PomodoroSessionRecord: Codable, Identifiable, Hashable {
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         id             = try c.decode(UUID.self,   forKey: .id)
-        ownerDeviceId  = try c.decodeIfPresent(UUID.self, forKey: .ownerDeviceId) ?? UUID()
+        ownerDeviceId = try c.decodeIfPresent(UUID.self, forKey: .ownerDeviceId)
+                         ?? Self.legacyOwnerId
         dayStart       = try c.decode(Date.self,   forKey: .dayStart)
         timestamp      = try c.decode(Date.self,   forKey: .timestamp)
         presetName     = try c.decode(String.self, forKey: .presetName)
@@ -153,13 +159,6 @@ nonisolated struct PomodoroSessionRecord: Codable, Identifiable, Hashable {
     var effectiveQuality: Int {
         quality ?? SessionQuality.from(minutes: focusMinutes)
     }
-
-    /// `true` si este record es un snapshot remoto puro: no es mío y no
-    /// fue compartido conmigo por una sesión en mirror. Se purga al
-    /// desconectar para no dejar basura.
-    func isRemoteOnly(forMyPeerId myId: UUID) -> Bool {
-        ownerDeviceId != myId && mirroredToDeviceIds.isEmpty
-    }
 }
 
 // MARK: - Perfil de usuario (invisible, para futuro)
@@ -177,13 +176,6 @@ struct UserProfile: Codable, Hashable {
     }
 }
 
-// MARK: - Reward por sesión
-struct SessionReward {
-    let points: Int          // lo que suma esta sesión al score del día
-    let multiplier: Double   // racha aplicada
-    let isLucky: Bool        // para animación especial
-}
-
 // MARK: - Cálculo de puntos estilo casino
 //
 // Sistema en tres capas:
@@ -197,11 +189,6 @@ enum ScoreCalculator {
     // No editar valores acá; editar en ScoreBalance.
     static var maxSessionMinutes: Int    { ScoreBalance.maxSessionMinutes }
     static var minChipMinutes: Int       { ScoreBalance.minChipMinutes }
-    static var minConsolationMinutes: Int { ScoreBalance.minConsolationMinutes }
-    static var freeSessionsPerDay: Int   { ScoreBalance.freeSessionsPerDay }
-    static var streakCap: Double         { ScoreBalance.streakCap }
-    static var luckyPercent: UInt64      { ScoreBalance.luckyPercent }
-    static var luckyBoost: Double        { ScoreBalance.luckyBoost }
 
     // MARK: Curva por sesión
     /// 30→2 · 35→3 · 40→4 · 45→7 · 50→10 · 55→15 · 60→20
@@ -223,72 +210,10 @@ enum ScoreCalculator {
     }
 
     // MARK: Decay del día
-    /// Las primeras 4 sesiones valen 100 %; luego decae.
-    static func dayDecay(sessionIndex: Int) -> Double {
-        let extra = sessionIndex - ScoreBalance.freeSessionsPerDay
-        return extra > 0
-            ? pow(ScoreBalance.decayPerExtraSession, Double(extra))
-            : 1.0
-    }
 
-    // MARK: Racha
-    static func streakMultiplier(consecutiveDays: Int) -> Double {
-        guard consecutiveDays > 0 else { return 1.0 }
-        return min(
-            pow(ScoreBalance.streakBaseMultiplier, Double(consecutiveDays - 1)),
-            ScoreBalance.streakCap
-        )
-    }
 
     // MARK: Reward por sesión
-    /// Desglose por sesión. Suma de `points` == `dailyScore`.
-    static func rewards(records: [PomodoroSessionRecord], streakDays: Int) -> [SessionReward] {
-        let completed = records
-            .filter { $0.qualifiesForChips }
-            .sorted { $0.timestamp < $1.timestamp }
-
-        guard !completed.isEmpty else { return [] }
-
-        let mult = streakMultiplier(consecutiveDays: streakDays)
-        var running = 0.0
-        var previousPoints = 0
-        var result: [SessionReward] = []
-
-        for (index, record) in completed.enumerated() {
-            // Base con bonus de calidad aplicado.
-            var base = Double(
-                sessionChipsWithQuality(
-                    forMinutes: record.focusMinutes,
-                    quality: record.effectiveQuality
-                )
-            )
-
-            // Consolación: sesión ≥15 min que normalmente da 0.
-            if base == 0,
-               record.focusMinutes >= minConsolationMinutes,
-               streakDays >= 2 || index >= 1 {
-                base = 1
-            }
-
-            // Lucky: solo en sesiones "de verdad" (≥30 min).
-            let lucky = record.focusMinutes >= minChipMinutes
-                && isLucky(seed: Int(record.timestamp.timeIntervalSince1970))
-            if lucky { base *= luckyBoost }
-
-            running += base * dayDecay(sessionIndex: index + 1)
-            let cumulative = Int((running * mult).rounded())
-            result.append(SessionReward(points: cumulative - previousPoints,
-                                        multiplier: mult,
-                                        isLucky: lucky))
-            previousPoints = cumulative
-        }
-        return result
-    }
-
-    static func dailyScore(records: [PomodoroSessionRecord], streakDays: Int) -> Int {
-        rewards(records: records, streakDays: streakDays).reduce(0) { $0 + $1.points }
-    }
-
+    
     // MARK: Etiquetas (solo display)
     static func comboLabel(sessionsToday: Int, totalInPreset: Int) -> String {
         if sessionsToday <= 0 { return "" }
@@ -296,16 +221,6 @@ enum ScoreCalculator {
         if sessionsToday >= 3 { return "HOT STREAK" }
         if sessionsToday == 2 { return "COMBO x2" }
         return "WARM UP"
-    }
-
-    // MARK: Lucky
-    /// Hash estable (splitmix64): mismo timestamp → mismo resultado siempre.
-    private static func isLucky(seed: Int) -> Bool {
-        var x = UInt64(bitPattern: Int64(seed)) &+ 0x9E3779B97F4A7C15
-        x = (x ^ (x >> 30)) &* 0xBF58476D1CE4E5B9
-        x = (x ^ (x >> 27)) &* 0x94D049BB133111EB
-        x ^= x >> 31
-        return x % 100 < luckyPercent
     }
 }
 

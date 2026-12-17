@@ -1,3 +1,11 @@
+//
+//  CreditsView.swift
+//  PomodoroSense
+//
+//  Created by Tomas Rossi on 10/11/2026.
+//
+
+
 import SwiftUI
 
 struct CreditsView: View {
@@ -56,11 +64,11 @@ struct CreditsView: View {
                 // Botones inferiores (muy minimalistas)
                 HStack(spacing: 50) {
                     creditsButton(icon: "link", label: "GITHUB") {
-                        openURL("https://github.com/tomiirossi")
+                        openURL("https://github.com/tomasagustinrossi")
                     }
                     
                     creditsButton(icon: "heart", label: "DONATE") {
-                        openURL("https://buymeacoffee.com/tomiirossi")
+                        openURL("https://buymeacoffee.com/tomasagustinrossi")
                     }
                 }
                 .padding(.bottom, 60)
@@ -72,6 +80,30 @@ struct CreditsView: View {
                 appeared = true
             }
         }
+        .contentShape(Rectangle()) // Asegura que el gesto funcione en toda la vista
+        .gesture(
+            DragGesture()
+                .onEnded { value in
+                    #if os(macOS)
+                    // En Mac: arrastrar hacia la izquierda para volver
+                    if value.translation.width < -40 && abs(value.translation.width) > abs(value.translation.height) {
+                        onBack()
+                    }
+                    #else
+                    // En iOS: arrastrar hacia la derecha para volver (como el botón "atrás")
+                    if value.translation.width > 40 && abs(value.translation.width) > abs(value.translation.height) {
+                        onBack()
+                    }
+                    #endif
+                }
+        )
+        #if os(macOS)
+        .scrollWheelNavigation(
+            isEnabled: true,
+            onBack: { onBack() }, // Swipe en trackpad hacia la izquierda
+            onForward: nil
+        )
+        #endif
     }
     
     private func creditsButton(icon: String, label: String, action: @escaping () -> Void) -> some View {

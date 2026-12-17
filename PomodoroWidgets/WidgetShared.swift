@@ -12,6 +12,7 @@ import Foundation
 #if canImport(WidgetKit)
 import WidgetKit
 #endif
+import OSLog
 
 // MARK: - Estado del timer compartido
 
@@ -71,23 +72,30 @@ nonisolated enum WidgetShared {
         static let timerState   = "widget.timer.state"
         static let economyState = "widget.economy.state"
     }
+    
+    private static var _didLogAppGroupFailure = false
 
-    // MARK: UserDefaults del App Group
-
-
-    /// UserDefaults compartido. Si el App Group no está accesible
-    /// (target sin App Sandbox, provisioning mal, etc.) cae a `.standard`
-    /// PERO loggea el error: el fallback es silencioso por compatibilidad,
-    /// pero queremos saber cuándo pasa.
+    
+    private static let logger = Logger(
+        subsystem: Bundle.main.bundleIdentifier ?? "com.tomiirossi.PomodoroSense",
+        category: "WidgetShared"
+    )
+    
+    private static let widgetLogger = Logger(
+        subsystem: Bundle.main.bundleIdentifier ?? "com.tomiirossi.PomodoroSense",
+        category: "WidgetShared"
+    )
+    
     private static var defaults: UserDefaults {
-        if let shared = UserDefaults(suiteName: appGroupId) {
-            return shared
+        if let d = cachedDefaults { return d }
+        if !_didLogAppGroupFailure {
+            _didLogAppGroupFailure = true
+            logger.error("App Group '\(appGroupId, privacy: .public)' no accesible. Cayendo a .standard.")
         }
-        #if DEBUG
-        print("⚠️ [WidgetShared] App Group '\(appGroupId)' no accesible. Cayendo a .standard (los widgets NO verán datos reales).")
-        #endif
         return .standard
     }
+
+    private static var cachedDefaults: UserDefaults? = UserDefaults(suiteName: appGroupId)
 
     // MARK: Escritura (llamada desde la app)
 

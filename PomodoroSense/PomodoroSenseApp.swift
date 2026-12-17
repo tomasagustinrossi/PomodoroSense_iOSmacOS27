@@ -62,8 +62,11 @@ struct PomodoroSenseApp: App {
     @NSApplicationDelegateAdaptor(MacAppDelegate.self) var macDelegate
 #endif
     
+    
     /// Instancia única compartida con el status bar de macOS.
     @StateObject private var sharedTimerVM = TimerViewModel()
+    
+    @StateObject private var sharedTickDownVM = TickDownViewModel()
     
     
     /// Instancia única compartida con el status bar de macOS.
@@ -84,7 +87,8 @@ struct PomodoroSenseApp: App {
             PomodoroMinimalistView(
                 timerViewModel: sharedTimerVM,
                 presetsVM: sharedPresetsVM,
-                freeModeVM: sharedFreeModeVM // <-- NUEVO
+                freeModeVM: sharedFreeModeVM,
+                tickDownVM: sharedTickDownVM
             )
             .onAppear {
 #if os(macOS)

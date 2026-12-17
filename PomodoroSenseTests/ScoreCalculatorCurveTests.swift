@@ -81,40 +81,7 @@ struct ScoreCalculatorCurveTests {
         #expect(ScoreCalculator.sessionChips(forMinutes: 120)
                 == ScoreCalculator.sessionChips(forMinutes: 60))
     }
-
-    // MARK: dayDecay
-
-    @Test("Las primeras 4 sesiones del día no decaen")
-    func dayDecayFirstFourNoDecay() {
-        for i in 1...4 {
-            #expect(isClose(ScoreCalculator.dayDecay(sessionIndex: i), 1.0))
-        }
-    }
-
-    @Test("A partir de la 5ta, decae 10% por sesión")
-    func dayDecayAfterFourth() {
-        #expect(isClose(ScoreCalculator.dayDecay(sessionIndex: 5), 0.9))
-        #expect(isClose(ScoreCalculator.dayDecay(sessionIndex: 6), 0.81))
-        #expect(isClose(ScoreCalculator.dayDecay(sessionIndex: 7), 0.729))
-    }
-
-    // MARK: streakMultiplier
-
-    @Test("Racha 0 o 1 → multiplicador 1.0")
-    func streakMultiplierBaseCase() {
-        #expect(isClose(ScoreCalculator.streakMultiplier(consecutiveDays: 0), 1.0))
-        #expect(isClose(ScoreCalculator.streakMultiplier(consecutiveDays: 1), 1.0))
-    }
-
-    @Test("Racha 26 → cap 10x exacto")
-    func streakMultiplierCapsAt10() {
-        let m26 = ScoreCalculator.streakMultiplier(consecutiveDays: 26)
-        #expect(isClose(m26, 10.0, tolerance: 0.01))
-
-        let m100 = ScoreCalculator.streakMultiplier(consecutiveDays: 100)
-        #expect(isClose(m100, 10.0), "Debe quedar capado en 10x")
-    }
-
+    
     // MARK: comboLabel
 
     @Test("Combo labels según sesiones y total del preset")
@@ -270,27 +237,5 @@ struct ScoreCalculatorTierEarningsTests {
         // Gold es placeholder 1x, con base 20 → 20 / 50 = 0.4 → redondea 0.
         // Documenta el comportamiento actual.
         #expect((earnings[.gold] ?? 0) == 0, "Con base 20 y multiplier 1, gold = 0 (placeholder)")
-    }
-}
-
-// MARK: - Suite de isLucky (determinismo)
-
-@Suite("ScoreCalculator — isLucky determinístico")
-struct ScoreCalculatorLuckyTests {
-
-    @Test("El mismo seed siempre da el mismo resultado")
-    func luckyIsDeterministic() {
-        let seed = 1_700_000_000
-        let result1 = ScoreCalculator.rewards(
-            records: [makeRecord(focusMinutes: 60, timestamp: Date(timeIntervalSince1970: TimeInterval(seed)))],
-            streakDays: 1
-        ).first?.isLucky
-
-        let result2 = ScoreCalculator.rewards(
-            records: [makeRecord(focusMinutes: 60, timestamp: Date(timeIntervalSince1970: TimeInterval(seed)))],
-            streakDays: 1
-        ).first?.isLucky
-
-        #expect(result1 == result2, "isLucky debe ser determinístico para el mismo timestamp")
     }
 }

@@ -39,10 +39,16 @@ struct PomodoroStatsView: View {
     @State private var thresholds: CalendarColorThresholds = .fallback
     @State private var selectedDay: Date? = nil
     @State private var showWalletPopup = false
+    @ScaledMetric(relativeTo: .caption) private var badgeTextSize: CGFloat = 16
 
     private let cal = Calendar.current
     private let columns = Array(repeating: GridItem(.flexible(), spacing: 6), count: 7)
-    private let weekdaySymbols = ["S", "M", "T", "W", "T", "F", "S"]
+    private var weekdaySymbols: [String] {
+        let cal = Calendar.current
+        let symbols = cal.veryShortWeekdaySymbols  // ["S","M","T","W","T","F","S"] en en_US
+        let offset = cal.firstWeekday - 1           // 1 = domingo, 2 = lunes...
+        return Array(symbols[offset...] + symbols[..<offset])
+    }
 
     var body: some View {
         ZStack {
@@ -304,7 +310,7 @@ struct PomodoroStatsView: View {
 
             VStack(alignment: .leading, spacing: 0) {
                 Text(value)
-                    .font(.system(size: 16, weight: .bold, design: .default))
+                    .font(.system(size: badgeTextSize, weight: .bold, design: .default))
                     .monospacedDigit()
                     .foregroundColor(.white)
                 Text(label)
@@ -318,14 +324,10 @@ struct PomodoroStatsView: View {
         }
         .padding(.vertical, 10)
         .padding(.horizontal, 12)
-        .background(
-            RoundedRectangle(cornerRadius: 10)
-                .fill(Color.white.opacity(0.04))
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: 10)
-                .stroke(tint.opacity(0.25), lineWidth: 1)
-        )
+        .background(RoundedRectangle(cornerRadius: 10).fill(Color.white.opacity(0.04)))
+        .overlay(RoundedRectangle(cornerRadius: 10).stroke(tint.opacity(0.25), lineWidth: 1))
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel("\(value) \(label.lowercased())")
     }
 
     // MARK: - Navegador de mes
@@ -585,7 +587,7 @@ struct PomodoroStatsView: View {
         else { return [] }
 
         let days = cal.range(of: .day, in: .month, for: visibleMonth)?.count ?? 0
-        let leading = firstWeekday - 1
+        let leading = (firstWeekday - cal.firstWeekday + 7) % 7
 
         var result: [Date?] = Array(repeating: nil, count: leading)
         for offset in 0..<days {

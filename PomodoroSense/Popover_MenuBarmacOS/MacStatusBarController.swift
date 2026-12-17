@@ -10,7 +10,7 @@ import Combine
 
 @MainActor
 final class MacStatusBarController: NSObject {
-
+    
     static let shared = MacStatusBarController()
 
     private var statusItem: NSStatusItem?
@@ -18,6 +18,7 @@ final class MacStatusBarController: NSObject {
     private weak var timerVM: TimerViewModel?
     private weak var presetsVM: PresetsViewModel?
     private weak var freeModeVM: FreeModeViewModel?
+    private var refreshDebounceTask: DispatchWorkItem?
 
     private var observers: [NSObjectProtocol] = []
     private var labelTimer: Timer?
@@ -101,6 +102,15 @@ final class MacStatusBarController: NSObject {
     // MARK: - Visibilidad
 
     func refreshVisibility(excludingWindowID closingID: ObjectIdentifier? = nil) {
+        refreshDebounceTask?.cancel()
+        let task = DispatchWorkItem { [weak self] in
+            self?.performRefreshVisibility(excludingWindowID: closingID)
+        }
+        refreshDebounceTask = task
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.1, execute: task)
+    }
+
+    private func performRefreshVisibility(excludingWindowID closingID: ObjectIdentifier? = nil) {
         if popover?.isShown == true {
             show()
             return
@@ -219,6 +229,8 @@ final class MacStatusBarController: NSObject {
     // MARK: - Cleanup
 
     func tearDown() {
+        refreshDebounceTask?.cancel()
+        refreshDebounceTask = nil
         observers.forEach { NotificationCenter.default.removeObserver($0) }
         observers.removeAll()
         stopLabelUpdates()

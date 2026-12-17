@@ -59,5 +59,6 @@ struct VectorWalletView: View {
                 .frame(width: 4, height: 4)
                 .offset(x: 10, y: 2)
         }
+        .accessibilityHidden(true)
     }
 }

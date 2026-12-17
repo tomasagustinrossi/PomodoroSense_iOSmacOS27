@@ -8,6 +8,7 @@
 //
 import AppIntents
 import Foundation
+import OSLog
 #if os(iOS)
 import ActivityKit
 #endif
@@ -18,6 +19,10 @@ typealias BaseTimerIntent = LiveActivityIntent
 #else
 typealias BaseTimerIntent = AppIntent
 #endif
+
+
+private let logIntent = Logger(subsystem: "com.tomiirossi.PomodoroSense", category: "Intent")
+
 
 // MARK: - Estado de sesión compartido
 enum PomodoroSessionStore {
@@ -30,7 +35,7 @@ enum PomodoroSessionStore {
     static var shared: UserDefaults {
         UserDefaults(suiteName: appGroupId) ?? .standard
     }
-
+    
     /// Claves de la sesión en curso que se borran al detener el timer.
     private static let sessionKeys = [
         "session_isRunning",

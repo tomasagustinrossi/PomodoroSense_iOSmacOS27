@@ -50,6 +50,22 @@ struct PomodoroSessionRecordQualifiesTests {
     func skippedAndInterruptedDoesNotQualify() {
         #expect(make(minutes: 30, skipped: true, interrupted: true).qualifiesForChips == false)
     }
+    @Test("Record legacy decodifica con sentinela determinístico")
+    func legacyDecodesWithSentinel() throws {
+        let json = """
+        {"id":"00000000-0000-0000-0000-000000000001","dayStart":1700000000,
+         "timestamp":1700000000,"presetName":"TEST","focusMinutes":30,
+         "sessionNumber":1,"totalSessions":5}
+        """.data(using: .utf8)!
+        let dec = JSONDecoder()
+        dec.dateDecodingStrategy = .secondsSince1970
+        let a = try dec.decode(PomodoroSessionRecord.self, from: json)
+        let b = try dec.decode(PomodoroSessionRecord.self, from: json)
+
+        #expect(a.ownerDeviceId == PomodoroSessionRecord.legacyOwnerId)
+        #expect(a.ownerDeviceId == b.ownerDeviceId)
+        #expect(a.hashValue == b.hashValue)
+    }
 }
 
 @Suite("PomodoroSessionRecord — effectiveQuality")

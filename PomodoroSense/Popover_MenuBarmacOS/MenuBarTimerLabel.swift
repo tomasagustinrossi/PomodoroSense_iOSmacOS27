@@ -352,6 +352,15 @@ struct MenuBarTimerView: View {
                 Spacer()
             }
             
+            // 🚀 Botón de Mute (siempre visible, antes de QUIT)
+            MuteButtonView(
+                activeColor: dimmed.opacity(0.6),
+                mutedColor: dimmed.opacity(0.35),
+                size: 10,
+                frameSize: 22
+            )
+            .padding(.trailing, 2)
+            
             footerButton(title: "QUIT", systemName: "power", action: quitApp)
         }
         .padding(.horizontal, 10)

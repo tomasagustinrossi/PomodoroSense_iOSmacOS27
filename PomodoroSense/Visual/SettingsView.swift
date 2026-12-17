@@ -49,6 +49,28 @@ enum BrainwaveFreq: String, CaseIterable {
     }
 }
 
+// MARK: - Extensión para audio summary
+
+extension BrainwaveFreq {
+    /// Etiqueta corta para mostrar en resumen de audio.
+    /// Ej: "40 HZ" en lugar de "40 HZ (GAMMA)".
+    var shortLabel: String {
+        switch self {
+        case .none:    return ""
+        case .gamma40: return "40 HZ"
+        case .beta15:  return "15 HZ"
+        case .alpha10: return "10 HZ"
+        case .theta6:  return "6 HZ"
+        }
+    }
+    
+    /// Crea desde el `backendId` (0-4) que usa el ViewModel.
+    /// Si el ID es desconocido, cae a `.none` (retorna "").
+    static func from(backendId: Int) -> BrainwaveFreq {
+        BrainwaveFreq.allCases.first { $0.backendId == backendId } ?? .none
+    }
+}
+
 enum NumberField: Int, Hashable {
     case focus = 0
     case breakTime = 1
@@ -829,14 +851,14 @@ struct CustomFloppyIcon: View {
 
 struct ContinuousButtonStyle: ButtonStyle {
     var isAtLimit: Bool
-    var accentColor: Color
+    var accentColor: Color = .white  // 🚀 Ahora es opcional (default blanco)
     var action: () -> Void
 
     func makeBody(configuration: Configuration) -> some View {
         ContinuousButtonBody(
             configuration: configuration,
             isAtLimit: isAtLimit,
-            accentColor: accentColor,
+            // 🚀 Ya no le pasamos accentColor, el body no lo usa
             action: action
         )
     }
@@ -845,19 +867,19 @@ struct ContinuousButtonStyle: ButtonStyle {
 private struct ContinuousButtonBody: View {
     let configuration: ButtonStyleConfiguration
     let isAtLimit: Bool
-    let accentColor: Color
     let action: () -> Void
 
-    @State private var timer: Timer?
+    @State private var repeatTask: Task<Void, Never>?
 
     var body: some View {
         configuration.label
-            .foregroundColor(isAtLimit ? .black.opacity(0.8) : accentColor)
+            .opacity(isAtLimit ? 0.25 : 1)
             .scaleEffect(configuration.isPressed && !isAtLimit ? 0.85 : 1.0)
             .animation(.easeInOut(duration: 0.1), value: configuration.isPressed)
             .onChange(of: configuration.isPressed) { _, isPressed in
                 if isPressed {
                     if isAtLimit { return }
+                    Haptics.selection()
                     action()
                     startRepeating()
                 } else {
@@ -873,21 +895,32 @@ private struct ContinuousButtonBody: View {
     private func startRepeating() {
         stopRepeating()
         let action = self.action
-        let newTimer = Timer(timeInterval: 0.12, repeats: true) { _ in
-            DispatchQueue.main.async {
+
+        repeatTask = Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(400))
+            guard !Task.isCancelled else { return }
+            action()
+
+            let slowStart = Date()
+            while !Task.isCancelled, Date().timeIntervalSince(slowStart) < 1.0 {
+                try? await Task.sleep(for: .milliseconds(150))
+                guard !Task.isCancelled else { return }
+                action()
+            }
+
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .milliseconds(50))
+                guard !Task.isCancelled else { return }
                 action()
             }
         }
-        RunLoop.main.add(newTimer, forMode: .common)
-        timer = newTimer
     }
 
     private func stopRepeating() {
-        timer?.invalidate()
-        timer = nil
+        repeatTask?.cancel()
+        repeatTask = nil
     }
 }
-
 // MARK: - Fila de Ajustes
 
 struct SettingRow: View {
@@ -1267,12 +1300,14 @@ struct CyclicPickerRow<T: Equatable>: View {
     }
 
     private func cycleLeft() {
+        guard !options.isEmpty else { return }
         let currentIndex = options.firstIndex(of: selectedOption) ?? 0
         let previousIndex = currentIndex == 0 ? options.count - 1 : currentIndex - 1
         selectedOption = options[previousIndex]
     }
 
     private func cycleRight() {
+        guard !options.isEmpty else { return }
         let currentIndex = options.firstIndex(of: selectedOption) ?? 0
         let nextIndex = currentIndex == options.count - 1 ? 0 : currentIndex + 1
         selectedOption = options[nextIndex]

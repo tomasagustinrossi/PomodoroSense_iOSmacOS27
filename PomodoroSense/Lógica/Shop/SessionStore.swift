@@ -1,6 +1,7 @@
 import Foundation
 import Combine
 import WidgetKit // <-- NECESARIO PARA RECARGAR EL WIDGET
+import OSLog
 
 @MainActor
 final class SessionStore: ObservableObject {
@@ -15,8 +16,18 @@ final class SessionStore: ObservableObject {
     
     private let goalsKey = "Pomodoro_Daily_Goals"
     private let recordsKey = "Pomodoro_Session_Records"
-    private let userKey    = "Pomodoro_User_Profile"
+    private let recordsBackupKey = "Pomodoro_Session_Records_Backup"
     private let reportsKey = "Pomodoro_Monthly_Reports"
+    private let reportsBackupKey = "Pomodoro_Monthly_Reports_Backup"
+    private let userKey    = "Pomodoro_User_Profile"
+    private let storeLogger = Logger(
+        subsystem: Bundle.main.bundleIdentifier ?? "com.tomiirossi.PomodoroSense",
+        category: "SessionStore"
+    )
+    private struct Lossy<T: Decodable>: Decodable {
+        let value: T?
+        init(from decoder: Decoder) throws { value = try? T(from: decoder) }
+    }
     
 
     private let defaults: UserDefaults
@@ -108,21 +119,19 @@ private func wipeDebugState() {
 #endif
     /// Solo para tests: deja el store como recién inicializado.
     func clearAllForTesting() {
-            records.removeAll()
-            monthlyReports.removeAll()
-            dailyGoals.removeAll()
-            persistGoals()
-            wallet = CurrencyWallet()
-            user = .makeDefault()
-            persist()
-            persistWallet()
-            persistMonthlyReports()
-            persistUser()
-            // Limpiar también el estado de sesión persistido (session_isRunning,
-            // session_isBreak, session_currentSession, etc.). Sin esto, un test
-            // que terminó en break filtran `isBreak = true` al próximo
-            // `TimerViewModel()` vía `restorePersistedState()`.
-            TimerViewModel.clearPersistedSessionKeys()
+        records.removeAll()
+        monthlyReports.removeAll()
+        dailyGoals.removeAll()
+        persistGoals()
+        wallet = CurrencyWallet()
+        user = .makeDefault()
+        persist()
+        persistWallet()
+        persistMonthlyReports()
+        persistUser()
+        defaults.removeObject(forKey: recordsBackupKey)
+        defaults.removeObject(forKey: reportsBackupKey)
+        TimerViewModel.clearPersistedSessionKeys()
     }
     
 
@@ -348,13 +357,6 @@ private func wipeDebugState() {
         records(on: day).contains { !$0.presetInvalidated }
     }
 
-    func score(on day: Date) -> Int {
-        let dayRecords = records(on: day)
-        guard !dayRecords.isEmpty else { return 0 }
-        let streak = streakEnding(on: day)
-        return ScoreCalculator.dailyScore(records: dayRecords, streakDays: streak)
-    }
-
     /// Score de calendario del día: suma de `focusMinutes × quality` de las
     /// sesiones completadas. Se usa para colorear el calendario.
     /// No confundir con `score(on:)` (que es el score de chips).
@@ -364,16 +366,6 @@ private func wipeDebugState() {
             .reduce(0) { sum, record in
                 sum + record.focusMinutes * record.effectiveQuality
             }
-    }
-
-    var totalChips: Int {
-        let grouped = Dictionary(grouping: records) { $0.dayStart }
-        return grouped.reduce(0) { acc, pair in
-            let day = pair.key
-            let dayRecords = pair.value
-            let streak = streakEnding(on: day)
-            return acc + ScoreCalculator.dailyScore(records: dayRecords, streakDays: streak)
-        }
     }
 
     func streakEnding(on day: Date) -> Int {
@@ -439,14 +431,32 @@ private func wipeDebugState() {
             wallet = CurrencyWallet()
         }
 
-        if let data = defaults.data(forKey: recordsKey),
-           let decoded = try? JSONDecoder().decode([PomodoroSessionRecord].self, from: data) {
-            records = decoded
+        if let data = defaults.data(forKey: recordsKey) {
+            do {
+                records = try JSONDecoder().decode([PomodoroSessionRecord].self, from: data)
+            } catch {
+                storeLogger.error("Decode records falló (\(data.count) bytes): \(error.localizedDescription, privacy: .public)")
+                // Strategy D: sobrescribir backup solo si los bytes difieren.
+                if defaults.data(forKey: recordsBackupKey) != data {
+                    defaults.set(data, forKey: recordsBackupKey)
+                }
+                records = decodeRecordsTolerantly(data)
+            }
         }
 
-        if let data = defaults.data(forKey: reportsKey),
-           let decoded = try? JSONDecoder().decode([MonthlyReport].self, from: data) {
-            monthlyReports = decoded
+        if let data = defaults.data(forKey: reportsKey) {
+            do {
+                monthlyReports = try JSONDecoder().decode([MonthlyReport].self, from: data)
+            } catch {
+                storeLogger.error("Decode monthlyReports falló (\(data.count) bytes): \(error.localizedDescription, privacy: .public)")
+                // monthlyReports es irrecuperable: los records individuales de esos meses
+                // ya fueron purgados por compactOldRecordsIfNeeded. Si falla el decode,
+                // no hay de dónde reconstruir. Backup D + tolerant decode.
+                if defaults.data(forKey: reportsBackupKey) != data {
+                    defaults.set(data, forKey: reportsBackupKey)
+                }
+                monthlyReports = decodeReportsTolerantly(data)
+            }
         }
         if let data = defaults.data(forKey: userKey),
            let decoded = try? JSONDecoder().decode(UserProfile.self, from: data) {
@@ -461,11 +471,6 @@ private func wipeDebugState() {
         }
         
         
-        if let data = defaults.data(forKey: goalsKey),
-           let decoded = try? JSONDecoder().decode([DailyGoal].self, from: data) {
-            dailyGoals = decoded
-        }
-
         // Compacta records antiguos en reports. Corre en cada arranque;
         // si no hay nada para compactar, es no-op.
         compactOldRecordsIfNeeded()
@@ -473,6 +478,27 @@ private func wipeDebugState() {
         #if DEBUG
         applyDebugOverrides()
         #endif
+    }
+    
+    // Método nuevo:
+    private func decodeRecordsTolerantly(_ data: Data) -> [PomodoroSessionRecord] {
+        // Extrae cada { } balanceado y decodifica por separado. Un record roto
+        // se descarta sin arrastrar a los demás.
+        guard let raw = try? JSONSerialization.jsonObject(with: data) as? [Any] else {
+            storeLogger.error("Tolerant decode: no pude parsear el array raíz")
+            return []
+        }
+        var decoded: [PomodoroSessionRecord] = []
+        for rawItem in raw {
+            do {
+                let itemData = try JSONSerialization.data(withJSONObject: rawItem)
+                let record = try JSONDecoder().decode(PomodoroSessionRecord.self, from: itemData)
+                decoded.append(record)
+            } catch {
+                storeLogger.error("Record individual descartado: \(error.localizedDescription, privacy: .public)")
+            }
+        }
+        return decoded
     }
 
     #if DEBUG
@@ -573,6 +599,18 @@ private func wipeDebugState() {
         }
     }
 
+    private func decodeReportsTolerantly(_ data: Data) -> [MonthlyReport] {
+        guard let boxes = try? JSONDecoder().decode([Lossy<MonthlyReport>].self, from: data) else {
+            storeLogger.error("Tolerant decode reports: JSON raíz no es un array válido")
+            return []
+        }
+        let dropped = boxes.filter { $0.value == nil }.count
+        if dropped > 0 {
+            storeLogger.error("Reports descartados: \(dropped, privacy: .public)")
+        }
+        return boxes.compactMap(\.value)
+    }
+
 
     private func persistWallet() {
         if let data = try? JSONEncoder().encode(wallet) {
@@ -606,8 +644,11 @@ private func wipeDebugState() {
     }
 
     private func persist() {
-        if let data = try? JSONEncoder().encode(records) {
+        do {
+            let data = try JSONEncoder().encode(records)
             defaults.set(data, forKey: recordsKey)
+        } catch {
+            storeLogger.error("Encode records falló: \(error.localizedDescription, privacy: .public)")
         }
         self.syncWidgetData()
     }
@@ -622,23 +663,6 @@ private func wipeDebugState() {
         user.trophiesOwned.append(id)
         persistUser()
     }
-
-    // MARK: - Purga de records remotos al desconectar
-
-    /// Borra los records que son **snapshots remotos puros**: tienen
-    /// `ownerDeviceId != myPeerId` y no fueron compartidos conmigo por
-    /// una sesión en mirror (mirroredToDeviceIds vacío).
-    @discardableResult
-    func purgeRemoteOnlyRecords() -> Int {
-        let myId = SyncPersistence.shared.myPeerId
-        let before = records.count
-        records.removeAll { $0.isRemoteOnly(forMyPeerId: myId) }
-        let removed = before - records.count
-        if removed > 0 {
-            persist()
-        }
-        return removed
-    }
     
 
     // MARK: - Compactación de records antiguos
@@ -646,63 +670,71 @@ private func wipeDebugState() {
     /// Retención: mantenemos los últimos 90 días de records individuales
     /// para el calendario detallado. Los meses anteriores se agregan en
     /// `MonthlyReport` y sus records individuales se borran.
-    func compactOldRecordsIfNeeded() {
+    func compactOldRecordsIfNeeded(now: Date = Date()) {
         let cal = Calendar.current
-        let now = Date()
-
-        // Cutoff exacto: 90 días atrás (startOfDay).
-        // Antes se usaba "primer día del mes que está 90 días atrás",
-        // lo que extendía la retención hasta ~120 días según el día del mes.
-        // El doc dice "últimos 90 días" y los tests lo validan: usamos la
-        // fecha exacta.
         guard let cutoffDate = cal.date(byAdding: .day, value: -90, to: now) else { return }
         let cutoff = cal.startOfDay(for: cutoffDate)
 
-        // Records elegibles: anteriores al cutoff.
-        let eligibleRecords = records.filter { $0.dayStart < cutoff }
+        // C1: solo meses COMPLETOS anteriores al cutoff.
+        // Con `dayStart < cutoff` el mes borde se compactaba de a un día y,
+        // como `existing != nil` bloqueaba la suma al reporte, los días
+        // siguientes se purgaban sin reporte → pérdida silenciosa.
+        let eligibleRecords = records.filter { record in
+            guard let monthStart = cal.date(from: cal.dateComponents([.year, .month], from: record.dayStart)),
+                  let nextMonthStart = cal.date(byAdding: .month, value: 1, to: monthStart)
+            else { return false }
+            return nextMonthStart <= cutoff
+        }
         guard !eligibleRecords.isEmpty else { return }
 
-        // Agrupar por (year, month).
-        struct MonthKey: Hashable {
-            let year: Int
-            let month: Int
-        }
-
-        let grouped = Dictionary(grouping: eligibleRecords) { record -> MonthKey in
+        struct CompactKey: Hashable { let year: Int; let month: Int }
+        let grouped = Dictionary(grouping: eligibleRecords) { record -> CompactKey in
             let comps = cal.dateComponents([.year, .month], from: record.dayStart)
-            return MonthKey(year: comps.year ?? 0, month: comps.month ?? 0)
+            return CompactKey(year: comps.year ?? 0, month: comps.month ?? 0)
         }
 
         var updatedReports = monthlyReports
-        var keysToPurge = Set<MonthKey>()
+        var idsToPurge = Set<UUID>()
 
         for (key, monthRecords) in grouped {
-            let existing = updatedReports.first {
+            if let idx = updatedReports.firstIndex(where: {
                 $0.year == key.year && $0.month == key.month
+            }) {
+                // Crash recovery: si los agregados reconstruidos coinciden con el
+                // reporte existente, los records quedaron atascados por un crash
+                // entre los dos persist() → purgar.
+                // Import tardío: si NO coinciden, dejarlos sin purgar.
+                let rebuilt = buildMonthlyReport(from: monthRecords, year: key.year, month: key.month)
+                let existing = updatedReports[idx]
+                let matches = existing.totalFocusMinutes == rebuilt.totalFocusMinutes
+                    && existing.totalSessionsCompleted == rebuilt.totalSessionsCompleted
+                    && existing.totalSessionsSkipped == rebuilt.totalSessionsSkipped
+                    && existing.totalSessionsInterrupted == rebuilt.totalSessionsInterrupted
+                    && existing.bronzeEarned == rebuilt.bronzeEarned
+                    && existing.longestStreakInMonth == rebuilt.longestStreakInMonth
+                    && existing.activeDays == rebuilt.activeDays
+                if matches {
+                    idsToPurge.formUnion(monthRecords.map(\.id))
+                } else {
+                    #if DEBUG
+                    print("⚠️ [SessionStore] \(key.year)-\(key.month): records no coinciden con reporte existente, se dejan sin compactar")
+                    #endif
+                }
+                continue
             }
 
-            if existing == nil {
-                let report = buildMonthlyReport(
-                    from: monthRecords,
-                    year: key.year,
-                    month: key.month
-                )
-                updatedReports.append(report)
-            }
-
-            keysToPurge.insert(key)
+            let report = buildMonthlyReport(from: monthRecords, year: key.year, month: key.month)
+            updatedReports.append(report)
+            idsToPurge.formUnion(monthRecords.map(\.id))
         }
+
+        guard !idsToPurge.isEmpty else { return }
 
         updatedReports.sort { ($0.year, $0.month) > ($1.year, $1.month) }
         monthlyReports = updatedReports
         persistMonthlyReports()
 
-        records.removeAll { record in
-            let comps = cal.dateComponents([.year, .month], from: record.dayStart)
-            return keysToPurge.contains(
-                MonthKey(year: comps.year ?? 0, month: comps.month ?? 0)
-            )
-        }
+        records.removeAll { idsToPurge.contains($0.id) }
         persist()
     }
 
@@ -780,8 +812,11 @@ private func wipeDebugState() {
 
     /// Persiste los reports mensuales.
     private func persistMonthlyReports() {
-        if let data = try? JSONEncoder().encode(monthlyReports) {
+        do {
+            let data = try JSONEncoder().encode(monthlyReports)
             defaults.set(data, forKey: reportsKey)
+        } catch {
+            storeLogger.error("Encode monthlyReports falló: \(error.localizedDescription, privacy: .public)")
         }
     }
 

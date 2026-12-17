@@ -7,6 +7,7 @@ import UIKit
 #if canImport(ActivityKit)
 import ActivityKit
 #endif
+import OSLog
 
 // MARK: - Limpieza síncrona de Live Activities
 /// Se usa cuando la app está por morir (willTerminate): bloquea el hilo hasta que iOS
@@ -94,6 +95,9 @@ class TimerViewModel: ObservableObject {
     
     /// Segundos que, tras desvincular, el standby rechaza vínculos entrantes.
     private static let unlinkQuarantine: TimeInterval = 20
+    /// Segundos mínimos que debe llevar corriendo el focus para que el botón
+    /// "atrás" rebobine el focus actual (a `totalSecondsForCurrentPhase`)
+    private static let rewindFocusMargin: TimeInterval = 2
 
     // MARK: - Estado Privado
     private var syncEngine: LocalSyncEngine?
@@ -107,6 +111,7 @@ class TimerViewModel: ObservableObject {
     /// Pequeña espera (0.5 s) entre que el timer llega a 0 y se avanza de fase.
     /// Se guarda para poder cancelarla y evitar un doble avance (skip manual en esa ventana).
     private var phaseAdvanceTask: Task<Void, Never>? = nil
+    private var lastLoggedWholeSecond: Int = -1
 
     /// `true` desde que el preset se cerró con éxito hasta que se limpia el estado
     /// (popup de reward / LA "COMPLETED"). Mientras sea true, los controles del timer
@@ -127,16 +132,18 @@ class TimerViewModel: ObservableObject {
     private var presetHasSkip: Bool = false
 
     @Published var activeConfig: PomodoroConfigDTO = TimerViewModel.defaultConfig
+    
     private var hasAutoNavigatedForCurrentSession: Bool = false
-
     private var totalSecondsForCurrentPhase: TimeInterval = 0
     private var secondsRemaining: TimeInterval = 0
-
     private var disconnectGraceTask: Task<Void, Never>? = nil
-
     private var lastPlayedCountdownSecond: Int = -1
-    private var didSendMidPhaseTest = false
     private var lastSyncBroadcast: Date = .distantPast
+    
+    /// Margen para `staleDate`.
+    /// - `0` → sin margen. Reproduce el bug original.
+    /// - `0.5` → mitigación (LA re-renderiza después del boundary).
+    private let staleMargin: TimeInterval = 0
 
     private var targetDate: Date? {
         didSet {
@@ -152,7 +159,15 @@ class TimerViewModel: ObservableObject {
     private var timer: Timer?
     private var observers = Set<AnyCancellable>()
     private var currentActivityId: String? = nil
+    private let logLA   = Logger(subsystem: "com.tomiirossi.PomodoroSense", category: "LA")
+    private let logTick = Logger(subsystem: "com.tomiirossi.PomodoroSense", category: "Tick")
+    private let logPhase = Logger(subsystem: "com.tomiirossi.PomodoroSense", category: "Phase")
 
+    private let laLogger = Logger(
+        subsystem: Bundle.main.bundleIdentifier ?? "com.tomiirossi.PomodoroSense",
+        category: "LiveActivity"
+    )
+    
     // MARK: - Preset por Defecto
     static let defaultConfig = PomodoroConfigDTO(
         name: "DEFAULT",
@@ -739,6 +754,46 @@ class TimerViewModel: ObservableObject {
     func skipToPreviousPhase() -> Bool {
         guard !isPresetFinished else { return false }
 
+        // NUEVO: si estamos en FOCUS y ya pasó el margen, rebobinamos el focus
+        // actual (vuelve a `totalSecondsForCurrentPhase`) en vez de irnos a
+        // la fase anterior.
+        //
+        // Por qué es seguro para chips/rachas:
+        //   · El focus en curso todavía NO generó ningún record (los records
+        //     se crean en `recordFocusCompletion()`, al completarse el focus).
+        //   · Por lo tanto no hay nada que invalidar ni riesgo de doble conteo.
+        //   · El `presetRunId` se preserva (no se regenera), así que la corrida
+        //     sigue siendo la misma.
+        if !isBreak {
+            let elapsedInPhase = totalSecondsForCurrentPhase - secondsRemaining
+            if elapsedInPhase > Self.rewindFocusMargin {
+                // Cancelamos cualquier tick en vuelo (por si estaba corriendo).
+                cancelTimer()
+
+                // Reseteamos a la duración completa del focus.
+                setupPhase()   // secondsRemaining = full, updateUIState() incluido
+
+                // Queda PAUSADO, sin importar el estado previo (corriendo o pausado).
+                isRunning = false
+                // `targetDate` "vivo" para que `isActive == true` y la sesión no se
+                // vea como inexistente. Al tocar play, `toggleTimer()` recalcula
+                // `targetDate` desde `secondsRemaining` (mismo patrón que usa
+                // `restorePersistedState` al restaurar una sesión pausada).
+                targetDate = Date().addingTimeInterval(secondsRemaining)
+
+                // Baja el audio de fondo (idempotente: si ya estaba pausado, no-op).
+                AudioManager.shared.keepAppAlive(enable: false)
+                AudioManager.shared.pauseBackground()
+
+                // Isla y persistencia coherentes con "pausado".
+                updateLiveActivity()
+                savePersistedState()
+                broadcastState()
+                return false
+            }
+        }
+
+        // ─── Comportamiento original (dentro del margen, o si estamos en break) ───
         cancelTimer()
 
         if isBreak {
@@ -778,6 +833,10 @@ class TimerViewModel: ObservableObject {
 #if os(iOS) && canImport(ActivityKit)
         guard #available(iOS 16.2, *) else { return }
         guard let targetDate = self.targetDate else { return }
+        
+        let staleDate: Date? = self.isRunning && targetDate > Date()
+            ? targetDate.addingTimeInterval(staleMargin)
+            : nil
 
         let updatedState = PomodoroAttributes.ContentState(
             isBreak: self.isBreak,
@@ -790,7 +849,6 @@ class TimerViewModel: ObservableObject {
             reward: nil
         )
 
-        let staleDate: Date? = self.isRunning && targetDate > Date() ? targetDate : nil
         let content = ActivityContent(state: updatedState, staleDate: staleDate)
 
         Task {
@@ -979,7 +1037,6 @@ class TimerViewModel: ObservableObject {
     /// reconciliación. Al reanudar tras una pausa se recalcula desde `secondsRemaining`
     /// (congelado al pausar), así la cuenta continúa donde quedó.
     private func startTicking(reusingTargetDate: Bool = false) {
-        didSendMidPhaseTest = false
         AudioManager.shared.keepAppAlive(enable: true)
         if !reusingTargetDate {
             targetDate = Date().addingTimeInterval(secondsRemaining)
@@ -1089,26 +1146,11 @@ class TimerViewModel: ObservableObject {
 
         secondsRemaining = max(0, target.timeIntervalSinceNow)
         
-        #if DEBUG
-        print("⏱ tick: \(Int(secondsRemaining))")
-        
-        // PRUEBA TEMPORAL (solo Debug y solo iOS): Forzar un update a los 30 segundos
-        #if os(iOS) && canImport(ActivityKit)
-        if Int(secondsRemaining) <= 30, !didSendMidPhaseTest {
-            didSendMidPhaseTest = true
-            Task {
-                guard let a = Activity<PomodoroAttributes>.activities.first else { return }
-                let marker = Date().addingTimeInterval(3600)
-                print("🧪 enviando marker=\(marker)")
-                
-                await a.update(ActivityContent(state: a.content.state, staleDate: marker))
-                
-                try? await Task.sleep(for: .seconds(2))
-                print("🧪 +2s staleDate=\(String(describing: a.content.staleDate)) (aplicado si coincide con marker)")
-            }
+        let wholeSecond = Int(secondsRemaining)
+        if wholeSecond != lastLoggedWholeSecond && (wholeSecond <= 5 || wholeSecond % 60 == 0) {
+            lastLoggedWholeSecond = wholeSecond
+            logTick.debug("tick rem=\(wholeSecond, privacy: .public) phase=\(self.isBreak ? "B" : "F", privacy: .public)\(self.currentSession, privacy: .public)")
         }
-        #endif
-        #endif
         
         if Date().timeIntervalSince(lastSyncBroadcast) > 5 {
             lastSyncBroadcast = Date()
@@ -1188,9 +1230,12 @@ class TimerViewModel: ObservableObject {
     private func startLiveActivity(target: Date) {
 
 #if os(iOS) && canImport(ActivityKit)
-        print("🎬 [LA] start llamado. enabled=\(ActivityAuthorizationInfo().areActivitiesEnabled)")
         guard #available(iOS 16.2, *) else { return }
         guard ActivityAuthorizationInfo().areActivitiesEnabled else { return }
+        
+        let staleDate: Date? = self.isRunning && target > Date()
+            ? target.addingTimeInterval(staleMargin)
+            : nil
 
         let state = PomodoroAttributes.ContentState(
             isBreak: isBreak,
@@ -1202,8 +1247,7 @@ class TimerViewModel: ObservableObject {
             pausedSeconds: self.isRunning ? nil : Int(ceil(self.secondsRemaining)),
             reward: nil
         )
-
-        let staleDate: Date? = self.isRunning && target > Date() ? target : nil
+        
         let content = ActivityContent(state: state, staleDate: staleDate)
 
         let activeActivities = Activity<PomodoroAttributes>.activities
@@ -1222,12 +1266,7 @@ class TimerViewModel: ObservableObject {
         if let knownId = currentActivityId,
            let known = activeActivities.first(where: { $0.id == knownId }) {
             Task {
-                print("🎬 [LA] update → id=\(known.id) vmIsBreak=\(isBreak) target=\(target) stale=\(String(describing: staleDate))")
                 await known.update(content)
-                
-                // PRUEBA 1: Ver si se aplica con retraso
-                try? await Task.sleep(for: .seconds(2))
-                print("🎬 [LA] +2s post-update isBreak=\(known.content.state.isBreak) target=\(known.content.state.targetDate) state=\(known.activityState)")
             }
             return
         }
@@ -1247,9 +1286,7 @@ class TimerViewModel: ObservableObject {
 
             Task {
                 await first.update(content)
-                print("🎬 [LA] post-update isBreak=\(first.content.state.isBreak) stale=\(String(describing: first.content.staleDate)) state=\(first.activityState)")
             }
-            return
         }
 
         do {
@@ -1262,7 +1299,9 @@ class TimerViewModel: ObservableObject {
             currentActivityId = activity.id
             observe(activity)
         } catch {
-            print("🎬 [LA] Error creando: \(error.localizedDescription)")
+            #if DEBUG
+            print("❌ [LA] Error creando: \(error.localizedDescription)")
+            #endif
         }
 #endif
     }
@@ -1285,30 +1324,27 @@ class TimerViewModel: ObservableObject {
     }
     
 #if os(iOS) && canImport(ActivityKit)
-    private func observe(_ activity: Activity<PomodoroAttributes>) {
-        // Evita observadores duplicados si se llama múltiples veces con la misma actividad
-        guard !observedActivityIds.contains(activity.id) else { return }
-        observedActivityIds.insert(activity.id)
-        
-        Task { [weak self] in
-            for await c in activity.contentUpdates {
-                #if DEBUG
-                print("🎬 [LA] contentUpdate isBreak=\(c.state.isBreak) target=\(c.state.targetDate) stale=\(String(describing: c.staleDate)) t=\(Date())")
-                #endif
-            }
-            // Limpieza al terminar la secuencia
-            self?.observedActivityIds.remove(activity.id)
+private func observe(_ activity: Activity<PomodoroAttributes>) {
+    guard !observedActivityIds.contains(activity.id) else { return }
+    observedActivityIds.insert(activity.id)
+
+    // activityStateUpdates: SIEMPRE (release + debug). Diagnóstico de transitions.
+    Task { [weak self] in
+        for await s in activity.activityStateUpdates {
+            logLA.notice("LA.state → \(String(describing: s), privacy: .public) id=\(activity.id, privacy: .public)")
         }
-        
-        Task { [weak self] in
-            for await s in activity.activityStateUpdates {
-                #if DEBUG
-                print("🎬 [LA] activityState → \(s) t=\(Date())")
-                #endif
-            }
-            self?.observedActivityIds.remove(activity.id)
+        self?.observedActivityIds.remove(activity.id)
+    }
+
+    #if DEBUG
+    // contentUpdates: solo en debug (verboso)
+    Task {
+        for await c in activity.contentUpdates {
+            print("🎬 contentUpdate isBreak=\(c.state.isBreak) target=\(c.state.targetDate)")
         }
     }
+    #endif
+}
 #endif
 
     // MARK: - Protocolo Anti-Zombie
@@ -1587,7 +1623,6 @@ class TimerViewModel: ObservableObject {
     /// Devuelve el VM a su estado previo a ser Mirror. Debe llamarse con `isMirror == false`.
     /// Lo comparten desconexión, "Desvincular" y cambio de rol mirror → master.
     private func restoreStateAfterLeavingMirror() {
-        _ = SessionStore.shared.purgeRemoteOnlyRecords()
 
         let snapshot = preMirrorSnapshot
         let savedConfig = preMirrorActiveConfig
@@ -1731,7 +1766,6 @@ class TimerViewModel: ObservableObject {
         hasAutoNavigatedForCurrentSession = false
         preMirrorSnapshot = nil
 
-        _ = SessionStore.shared.purgeRemoteOnlyRecords()
 
         cancelTimer()
         AudioManager.shared.stopBackgroundImmediate()
@@ -2018,11 +2052,6 @@ class TimerViewModel: ObservableObject {
         let hasPausedState  = !wasRunning && savedSeconds > 0
         
         
-        
-        if hasRunningState || hasPausedState {
-            syncSystemUI() // actualiza la LA si existe, o la crea si estamos en foreground
-        }
-        
         guard hasRunningState || hasPausedState else {
             invalidateCurrentPresetRunIfNeeded()
             currentPresetRunId = UUID()
@@ -2064,6 +2093,7 @@ class TimerViewModel: ObservableObject {
             // conserve. Al darle play, toggleTimer recalcula desde secondsRemaining.
             targetDate = Date().addingTimeInterval(secondsRemaining)
             updateUIState()
+            syncSystemUI()
         }
     }
 

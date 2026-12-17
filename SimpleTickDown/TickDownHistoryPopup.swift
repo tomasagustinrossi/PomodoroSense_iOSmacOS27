@@ -1,3 +1,11 @@
+//
+//  TickDownHistoryPopup.swift
+//  PomodoroSense
+//
+//  Created by Tomas Rossi on 19/11/2026.
+//
+
+
 import SwiftUI
 
 struct TickDownHistoryPopup: View {

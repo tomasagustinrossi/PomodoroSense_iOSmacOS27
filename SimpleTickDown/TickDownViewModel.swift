@@ -1,88 +1,140 @@
-//
-//  TickDownViewModel.swift
-//  PomodoroSense
-//
-//  Created by Tomas Rossi on 19/11/2026.
-//
-
-
 import Foundation
 import Combine
+import UserNotifications
 
 @MainActor
 final class TickDownViewModel: ObservableObject {
-    // Setup (editable antes de arrancar)
-    @Published var days: Int = 0
-    @Published var hours: Int = 1
-    @Published var minutes: Int = 0
+    
+    // MARK: - Phase
+    enum Phase: Equatable {
+        case setup
+        case running   // incluye pausa
+        case finished  // sesión completada naturalmente, esperando dismiss del usuario
+    }
+    
+    // MARK: - Setup (solo horas, minutos, segundos — max 23:59:59)
+    @Published var hours: Int = 0
+    @Published var minutes: Int = 15
     @Published var seconds: Int = 0
     
-    // Runtime
-    @Published private(set) var isRunning = false
-    @Published private(set) var isSetupMode = true
+    // MARK: - Runtime
+    @Published private(set) var phase: Phase = .setup
     @Published private(set) var remaining: TimeInterval = 0
     @Published private(set) var sessions: [TickDownSession] = []
+    @Published private(set) var presets: [TickDownPreset] = []
+    @Published private(set) var finishedSession: TickDownSession? = nil
     
-    // Audio
-    @Published var noiseId: Int = 0
-    @Published var freqId: Int = 0
+    // MARK: - Audio (encapsulado, siempre via update*)
+    @Published private(set) var noiseId: Int = 0
+    @Published private(set) var freqId: Int = 0
     @Published private(set) var currentTheme: PomodoroTheme = ThemeManager.getTheme(for: 0)
     
-    // Internal
+    // MARK: - Internos
     private var ticker: Timer?
     private var startReferenceDate: Date?
     private var sessionStartedAt: Date?
     private var plannedDuration: TimeInterval = 0
     private var accumulatedElapsed: TimeInterval = 0
-    private let sessionsKey = "tickDown.sessions"
-    private let defaults: UserDefaults
-    private static let minSessionDuration: TimeInterval = 10
-    private static let maxDuration: TimeInterval = 365 * 24 * 3600
     
-    init(defaults: UserDefaults = .standard) {
-        self.defaults = defaults
-        loadSessions()
-        remaining = 0
-    }
+    private let sessionsKey = "tickDown.sessions"
+    private let presetsKey  = "tickDown.presets"
+    private let defaults: UserDefaults
+    
+    private static let minSessionDuration: TimeInterval = 10
+    private static let maxSessions = 500
+    private static let tickInterval: TimeInterval = 0.25
+    
+    private static let notificationID = "tickdown.completed"
+    
+    // MARK: - Derivados
+    
+    var isSetupMode: Bool { phase == .setup }
+    var isRunning: Bool { phase == .running && startReferenceDate != nil }
+    var isFinished: Bool { phase == .finished }
     
     var totalSetupSeconds: TimeInterval {
-        Double(days) * 86400 + Double(hours) * 3600
-            + Double(minutes) * 60 + Double(seconds)
+        Double(hours) * 3600 + Double(minutes) * 60 + Double(seconds)
     }
     
     var canStart: Bool { totalSetupSeconds >= Self.minSessionDuration }
     
+    var formattedRemaining: String {
+        remaining.tickDownRemaining
+    }
+    
+    var progress: Double {
+        guard plannedDuration > 0 else { return 1.0 }
+        return max(0, min(1, remaining / plannedDuration))
+    }
+    
+    // MARK: - Init
+    
+    init(defaults: UserDefaults = .standard) {
+        self.defaults = defaults
+        loadSessions()
+        loadPresets()
+        remaining = 0
+    }
+    
+    // MARK: - Ajustes (setup)
+    
     func adjust(_ field: TickDownField, by delta: Int) {
         guard isSetupMode else { return }
         switch field {
-        case .days:    days    = min(max(days + delta, 0), 365)
         case .hours:   hours   = min(max(hours + delta, 0), 23)
         case .minutes: minutes = min(max(minutes + delta, 0), 59)
         case .seconds: seconds = min(max(seconds + delta, 0), 59)
         }
-        clampTotal()
     }
     
-    private func clampTotal() {
-        while totalSetupSeconds > Self.maxDuration {
-            if days > 0 { days -= 1 }
-            else if hours > 0 { hours -= 1 }
-            else if minutes > 0 { minutes -= 1 }
-            else if seconds > 1 { seconds -= 1 }
-            else { break }
+    func set(_ field: TickDownField, to value: Int) {
+        guard isSetupMode else { return }
+        switch field {
+        case .hours:   hours   = min(max(value, 0), 23)
+        case .minutes: minutes = min(max(value, 0), 59)
+        case .seconds: seconds = min(max(value, 0), 59)
         }
     }
     
+    func applyPreset(_ preset: TickDownPreset) {
+        guard isSetupMode else { return }   // 🚀 fix
+        let total = Int(preset.duration)
+        hours   = min(total / 3600, 23)
+        minutes = (total % 3600) / 60
+        seconds = total % 60
+    }
+    
+    func saveCurrentAsPreset(name: String) {
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, canStart else { return }
+        let preset = TickDownPreset(
+            id: UUID(),
+            name: trimmed.uppercased(),
+            duration: totalSetupSeconds
+        )
+        presets.insert(preset, at: 0)
+        persistPresets()
+    }
+    
+    func deletePreset(id: UUID) {
+        presets.removeAll { $0.id == id }
+        persistPresets()
+    }
+    
+    // MARK: - Start / Pause / Resume
+    
     func start() {
-        guard !isRunning, isSetupMode, canStart else { return }
-        isSetupMode = false
+        guard phase == .setup, canStart else { return }
+        phase = .running
+        finishedSession = nil
         plannedDuration = totalSetupSeconds
         remaining = plannedDuration
         accumulatedElapsed = 0
         startReferenceDate = Date()
         sessionStartedAt = Date()
-        isRunning = true
         startTicker()
+        scheduleCompletionNotification(after: plannedDuration)
+        
         if noiseId != 0 || freqId != 0 {
             AudioManager.shared.playBackground(noiseId: noiseId, freqId: freqId)
         }
@@ -98,26 +150,27 @@ final class TickDownViewModel: ObservableObject {
             accumulatedElapsed += Date().timeIntervalSince(ref)
         }
         startReferenceDate = nil
-        isRunning = false
         cancelTicker()
         remaining = max(0, plannedDuration - accumulatedElapsed)
+        cancelCompletionNotification()
         AudioManager.shared.pauseBackground()
     }
     
     private func resume() {
-        guard !isRunning, !isSetupMode, remaining > 0 else { return }
+        guard phase == .running, !isRunning, remaining > 0 else { return }
         startReferenceDate = Date()
-        isRunning = true
         startTicker()
+        scheduleCompletionNotification(after: remaining)
         if noiseId != 0 || freqId != 0 {
             AudioManager.shared.playBackground(noiseId: noiseId, freqId: freqId)
         }
     }
     
+    // MARK: - Finish / Discard
+    
     @discardableResult
     func finishSession() -> TickDownSession? {
-        let wasRunning = isRunning
-        if wasRunning, let ref = startReferenceDate {
+        if isRunning, let ref = startReferenceDate {
             accumulatedElapsed += Date().timeIntervalSince(ref)
         }
         let endedAt = Date()
@@ -125,10 +178,14 @@ final class TickDownViewModel: ObservableObject {
         let planned = plannedDuration
         let started = sessionStartedAt ?? endedAt
         
-        resetTimerState()
+        cancelTicker()
+        cancelCompletionNotification()
         AudioManager.shared.stopBackground()
         
-        guard elapsed >= Self.minSessionDuration else { return nil }
+        guard elapsed >= Self.minSessionDuration else {
+            resetToSetup()
+            return nil
+        }
         
         let completed = planned > 0 && elapsed >= planned - 0.5
         let session = TickDownSession(
@@ -140,32 +197,51 @@ final class TickDownViewModel: ObservableObject {
             stopReason: completed ? "completed" : "manual"
         )
         sessions.insert(session, at: 0)
+        trimSessionsIfNeeded()
         persistSessions()
+        
+        // 🚀 Si completó naturalmente, mantenerlo visible hasta que el usuario lo descarte.
+        if completed {
+            finishedSession = session
+            phase = .finished
+        } else {
+            resetToSetup()
+        }
         return session
     }
     
-    func discardSession() {
-        resetTimerState()
-        AudioManager.shared.stopBackground()
+    /// Solo para uso de la vista: vuelve al setup después de que el usuario vea "COMPLETED".
+    func dismissCompletion() {
+        guard phase == .finished else { return }
+        resetToSetup()
     }
     
-    private func resetTimerState() {
-        isRunning = false
-        isSetupMode = true
+    /// Al presionar DISCARD durante el conteo.
+    func discardSession() {
+        cancelCompletionNotification()
+        AudioManager.shared.stopBackground()
+        resetToSetup()
+    }
+    
+    private func resetToSetup() {
+        phase = .setup
         startReferenceDate = nil
         sessionStartedAt = nil
         accumulatedElapsed = 0
         plannedDuration = 0
         cancelTicker()
         remaining = 0
+        finishedSession = nil
     }
+    
+    // MARK: - Tick
     
     private func startTicker() {
         cancelTicker()
-        let t = Timer(timeInterval: 1.0, repeats: true) { [weak self] _ in
-            Task { @MainActor [weak self] in self?.tick() }
+        let t = Timer(timeInterval: Self.tickInterval, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated { self?.tick() }
         }
-        t.tolerance = 0.1
+        t.tolerance = 0.05
         RunLoop.main.add(t, forMode: .common)
         ticker = t
     }
@@ -184,36 +260,15 @@ final class TickDownViewModel: ObservableObject {
         }
     }
     
-    func restartTickerIfNeeded() {
-        guard isRunning, ticker == nil else { return }
-        startTicker()
+    /// 🚀 Llamado desde la vista cuando la app vuelve a foreground.
+    /// Actualiza el display inmediatamente y reinicia el ticker si hace falta.
+    func refreshOnForeground() {
+        guard isRunning else { return }
+        tick()
+        if ticker == nil { startTicker() }
     }
     
-    var formattedRemaining: String {
-        let total = max(0, Int(remaining))
-        let d = total / 86400
-        let h = (total % 86400) / 3600
-        let m = (total % 3600) / 60
-        let s = total % 60
-        if d > 0 { return String(format: "%dd %02d:%02d:%02d", d, h, m, s) }
-        if h > 0 { return String(format: "%02d:%02d:%02d", h, m, s) }
-        return String(format: "%02d:%02d", m, s)
-    }
-    
-    var formattedSetup: String {
-        let total = Int(totalSetupSeconds)
-        let d = total / 86400
-        let h = (total % 86400) / 3600
-        let m = (total % 3600) / 60
-        let s = total % 60
-        if d > 0 { return String(format: "%dd %02d:%02d:%02d", d, h, m, s) }
-        return String(format: "%02d:%02d:%02d", h, m, s)
-    }
-    
-    var progress: Double {
-        guard plannedDuration > 0 else { return 1.0 }
-        return max(0, min(1, remaining / plannedDuration))
-    }
+    // MARK: - Audio
     
     func updateNoiseId(_ id: Int) {
         guard noiseId != id else { return }
@@ -227,6 +282,8 @@ final class TickDownViewModel: ObservableObject {
         freqId = id
         if isRunning { AudioManager.shared.playBackground(noiseId: noiseId, freqId: id) }
     }
+    
+    // MARK: - Notes / History
     
     func updateNote(for sessionId: UUID, note: String?) {
         guard let idx = sessions.firstIndex(where: { $0.id == sessionId }) else { return }
@@ -245,6 +302,45 @@ final class TickDownViewModel: ObservableObject {
         persistSessions()
     }
     
+    // MARK: - Notificación local
+    
+    private func scheduleCompletionNotification(after seconds: TimeInterval) {
+        guard seconds > 0 else { return }
+        
+        let center = UNUserNotificationCenter.current()
+        center.requestAuthorization(options: [.alert, .sound]) { _, _ in }
+        
+        let content = UNMutableNotificationContent()
+        content.title = "Tick Down finished"
+        content.body = "Your countdown is done."
+        content.sound = .default
+        
+        let trigger = UNTimeIntervalNotificationTrigger(timeInterval: max(1, seconds), repeats: false)
+        let request = UNNotificationRequest(
+            identifier: Self.notificationID,
+            content: content,
+            trigger: trigger
+        )
+        center.add(request) { error in
+            #if DEBUG
+            if let error { print("⚠️ [TickDown] Notification error: \(error)") }
+            #endif
+        }
+    }
+    
+    private func cancelCompletionNotification() {
+        UNUserNotificationCenter.current()
+            .removePendingNotificationRequests(withIdentifiers: [Self.notificationID])
+    }
+    
+    // MARK: - Persistence
+    
+    private func trimSessionsIfNeeded() {
+        if sessions.count > Self.maxSessions {
+            sessions = Array(sessions.prefix(Self.maxSessions))
+        }
+    }
+    
     private func loadSessions() {
         guard let data = defaults.data(forKey: sessionsKey),
               let decoded = try? JSONDecoder().decode([TickDownSession].self, from: data)
@@ -256,24 +352,44 @@ final class TickDownViewModel: ObservableObject {
         guard let data = try? JSONEncoder().encode(sessions) else { return }
         defaults.set(data, forKey: sessionsKey)
     }
+    
+    private func loadPresets() {
+        guard let data = defaults.data(forKey: presetsKey),
+              let decoded = try? JSONDecoder().decode([TickDownPreset].self, from: data)
+        else { return }
+        presets = decoded
+    }
+    
+    private func persistPresets() {
+        guard let data = try? JSONEncoder().encode(presets) else { return }
+        defaults.set(data, forKey: presetsKey)
+    }
 }
 
 enum TickDownField: CaseIterable {
-    case days, hours, minutes, seconds
+    case hours, minutes, seconds
+    
     var label: String {
         switch self {
-        case .days: return "DAYS"
         case .hours: return "HOURS"
         case .minutes: return "MIN"
         case .seconds: return "SEC"
         }
     }
+    
+    /// 🚀 Nombre hablado para VoiceOver
+    var spokenName: String {
+        switch self {
+        case .hours: return "Hours"
+        case .minutes: return "Minutes"
+        case .seconds: return "Seconds"
+        }
+    }
+    
     var maxValue: Int {
         switch self {
-        case .days: return 365
         case .hours: return 23
-        case .minutes: return 59
-        case .seconds: return 59
+        case .minutes, .seconds: return 59
         }
     }
 }

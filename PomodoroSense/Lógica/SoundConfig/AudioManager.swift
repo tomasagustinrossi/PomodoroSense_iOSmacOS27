@@ -1,9 +1,11 @@
 import AVFoundation
 import Foundation
+import OSLog
 
 @MainActor
 final class AudioManager: AudioEngineProtocol {
     static let shared = AudioManager()
+    
 
     // MARK: - Subsistemas
     private let binauralManager = BinauralManager()
@@ -18,6 +20,12 @@ final class AudioManager: AudioEngineProtocol {
     private let shopBGM = BGMTrack(volumeKey: "shop_bgm_volume")
     private let ownedBGM = BGMTrack(volumeKey: "owned_bgm_volume")
     private var allBGM: [BGMTrack] { [shopBGM, ownedBGM] }
+    private let audioLogger = Logger(
+        subsystem: Bundle.main.bundleIdentifier ?? "com.tomiirossi.PomodoroSense",
+        category: "AudioManager"
+    )
+    private var isMuted: Bool = false
+    private var activeBGM: BGMTrack? = nil
 
     // SFX: un player por efecto, reutilizado (antes se creaba y decodificaba uno en cada disparo,
     // incluido el countdown que suena cada segundo en los últimos 10 s).
@@ -52,6 +60,8 @@ final class AudioManager: AudioEngineProtocol {
     private init() {
         configureAndActivateSession()
         setupAmbienceGraph()
+        isMuted = UserDefaults.standard.bool(forKey: "app.isMuted")
+        for track in allBGM { track.isMuted = isMuted }
         // Nota: ya no preload. Los archivos se cargan on-demand.
     }
 
@@ -143,7 +153,10 @@ final class AudioManager: AudioEngineProtocol {
             }
         }
         
-        guard let url = foundURL else { return nil }
+        guard let url = foundURL else {
+            audioLogger.error("Archivo de audio no encontrado: '\(fileName, privacy: .public)' (intentado .m4a/.mp3/.wav)")
+            return nil
+        }
 
         do {
             let file = try AVAudioFile(forReading: url)
@@ -189,7 +202,9 @@ final class AudioManager: AudioEngineProtocol {
                 }
             }
             if !ambiencePlayerNode.isPlaying { startAmbiencePlayer() }
-            fadeAmbienceVolume(to: ambienceDesiredVolume, duration: Self.fadeInDuration)
+            if !isMuted {
+                fadeAmbienceVolume(to: ambienceDesiredVolume, duration: Self.fadeInDuration)
+            }
             return
         }
 
@@ -208,7 +223,9 @@ final class AudioManager: AudioEngineProtocol {
         }
 
         guard startAmbiencePlayer() else { return }
-        fadeAmbienceVolume(to: ambienceDesiredVolume, duration: Self.fadeInDuration)
+        if !isMuted {
+            fadeAmbienceVolume(to: ambienceDesiredVolume, duration: Self.fadeInDuration)
+        }
     }
 
     private func pauseAmbience() {
@@ -365,9 +382,14 @@ final class AudioManager: AudioEngineProtocol {
         UserDefaults.standard.set(volume, forKey: "vol_noise_\(id)")
         guard currentNoiseId == id else { return }
 
-        if AmbientSound.from(id: id).isFileBased {
+        // 🚀 FIX: un sonido es "file-based" si está en el enum Y tiene fileName,
+        // O si es una canción desbloqueable del catálogo.
+        let isUnlockable = UnlockableSoundCatalog.all.contains(where: { $0.id == id })
+        let isFileBased = AmbientSound.from(id: id).isFileBased || isUnlockable
+
+        if isFileBased {
             ambienceDesiredVolume = min(max(volume, 0), 1)
-            if ambiencePlayerNode.isPlaying {
+            if !isMuted && ambiencePlayerNode.isPlaying {
                 fadeAmbienceVolume(to: ambienceDesiredVolume, duration: 0.15)
             }
         } else {
@@ -411,9 +433,12 @@ final class AudioManager: AudioEngineProtocol {
             binauralManager.play(
                 noiseId: binauralNoiseId,
                 brainwaveDifference: hasBinaural ? brainwaveDifference(for: freqId) : nil,
-                noiseVolume: getNoiseVolume(id: safeNoiseId), // <-- Usar safeNoiseId
+                noiseVolume: getNoiseVolume(id: safeNoiseId),
                 toneVolume: hasBinaural ? getFreqVolume(id: freqId) : 0
             )
+            if isMuted {
+                binauralManager.applyMute(true)
+            }
         } else {
             binauralManager.stop()
         }
@@ -497,6 +522,9 @@ final class AudioManager: AudioEngineProtocol {
     private func stopAllBGM(except keep: BGMTrack? = nil) {
         for track in allBGM where track !== keep {
             track.stop()
+            if activeBGM === track {
+                activeBGM = nil
+            }
         }
     }
 
@@ -505,6 +533,14 @@ final class AudioManager: AudioEngineProtocol {
         guard !isTimerAudioPlaying else { return }
         stopAllBGM(except: shopBGM)
         shopBGM.play(.shop)
+        activeBGM = shopBGM
+    }
+    
+    func playOwnedBGM() {
+        guard !isTimerAudioPlaying else { return }
+        stopAllBGM(except: ownedBGM)
+        ownedBGM.play(.owned)
+        activeBGM = ownedBGM
     }
     
     func setShopBGMVolume(_ volume: Float) { shopBGM.setVolume(volume) }
@@ -516,13 +552,6 @@ final class AudioManager: AudioEngineProtocol {
         shopBGM.resume()
     }
     
-    // MARK: - Colección
-    func playOwnedBGM() {
-        guard !isTimerAudioPlaying else { return }
-        stopAllBGM(except: ownedBGM)
-        ownedBGM.play(.owned)
-    }
-    
     func setOwnedBGMVolume(_ volume: Float) { ownedBGM.setVolume(volume) }
     func stopOwnedBGM() { ownedBGM.stop() }
     func pauseOwnedBGM() { ownedBGM.pause() }
@@ -530,5 +559,35 @@ final class AudioManager: AudioEngineProtocol {
         guard !isTimerAudioPlaying else { return }
         stopAllBGM(except: ownedBGM)
         ownedBGM.resume()
+    }
+    
+    // MARK: - Mute
+
+    /// Aplica el estado de mute a todo el audio.
+    func applyMute(_ muted: Bool) {
+        guard isMuted != muted else { return }
+        isMuted = muted
+
+        // 🚀 Propagar a TODOS los tracks (no solo al activo)
+        for track in allBGM {
+            track.isMuted = muted
+            if muted {
+                track.pause()
+            } else {
+                track.resume()
+            }
+        }
+
+        if muted {
+            ambienceFadeTimer?.invalidate()
+            ambienceFadeTimer = nil
+            ambienceMixer.outputVolume = 0
+            binauralManager.applyMute(true)
+        } else {
+            if ambiencePlayerNode.isPlaying {
+                ambienceMixer.outputVolume = ambienceDesiredVolume
+            }
+            binauralManager.applyMute(false)
+        }
     }
 }

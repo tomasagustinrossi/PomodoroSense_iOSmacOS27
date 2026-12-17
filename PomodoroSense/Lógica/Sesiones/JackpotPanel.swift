@@ -150,5 +150,6 @@ struct MiniChipShape: View {
         }
         .frame(width: size, height: size)
         .shadow(color: tint.opacity(0.7), radius: size * 0.15)
+        .accessibilityHidden(true) 
     }
 }

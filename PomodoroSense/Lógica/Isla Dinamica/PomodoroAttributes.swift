@@ -7,6 +7,7 @@
 
 import Foundation
 import SwiftUI
+import OSLog
 
 /// Payload del reward al terminar una sesión. Viaja dentro de `ContentState`
 /// para que el widget lo muestre sin cálculos propios.
@@ -17,7 +18,7 @@ nonisolated struct SessionRewardPayload: Codable, Hashable {
     var isLucky: Bool             // si esta sesión fue "lucky"
     var isLastSession: Bool       // si fue la última del preset
     var isJackpot: Bool           // máxima recompensa alcanzada
-    // ─── NUEVO: breakdown por tier ───
+    // ─── breakdown por tier ───
     var bronzeEarned: Int
     var silverEarned: Int
     var goldEarned: Int
@@ -25,12 +26,22 @@ nonisolated struct SessionRewardPayload: Codable, Hashable {
 
     var generatedAt: Date   // para auto-expirar el panel
 
-        /// Total de currency ganada (todos los tiers).
+    /// Total de currency ganada (todos los tiers).
     var totalEarned: Int { bronzeEarned + silverEarned + goldEarned }
 }
 
 #if os(iOS)
 import ActivityKit
+
+
+// Logger a file scope. `nonisolated` porque el struct es `nonisolated struct`
+// y el proyecto puede tener default isolation a MainActor (Swift 6). El
+// logger es thread-safe internamente (Logger de OSLog lo es), así que
+// no necesita actor isolation.
+private nonisolated let logEffective = Logger(
+    subsystem: "com.tomiirossi.PomodoroSense",
+    category: "Effective"
+)
 
 nonisolated struct PomodoroAttributes: ActivityAttributes {
     public struct ContentState: Codable, Hashable {
@@ -46,10 +57,11 @@ nonisolated struct PomodoroAttributes: ActivityAttributes {
         var isRunning: Bool
         var pausedSeconds: Int?
         var reward: SessionRewardPayload?
-        var isFreeMode: Bool = false // <-- ÚNICO AGREGADO
+        var isFreeMode: Bool = false
     }
     var presetName: String
 }
+
 public struct ScheduledPhase: Codable, Hashable, Sendable {
     public let isBreak: Bool
     public let sessionNumber: Int
@@ -72,6 +84,25 @@ extension PomodoroAttributes.ContentState {
     ///   (`UpdatePomodoroRunningState`), porque ambos pueden ver un estado
     ///   desactualizado respecto del schedule.
     func effective(at now: Date = Date()) -> Self {
+        let result = computeEffective(at: now)
+
+        // Log con filtro permisivo: todo render desde 2s antes del boundary
+        // en adelante, más cualquier transición. Cubre el caso "render tarde
+        // que no avanzó" (deltaMs > 0 + advanced=false), que es exactamente
+        // el bug que queremos detectar. Si resulta ruidoso con la primera
+        // captura, se acota después.
+        let deltaMs = Int((now.timeIntervalSince(targetDate)) * 1000)
+        let didAdvance = result.targetDate != targetDate
+        let phaseCount = scheduledPhases?.count ?? -1
+
+        if isRunning && (deltaMs > -2000 || didAdvance) {
+            logEffective.notice("eff run=\(isRunning, privacy: .public) phases=\(phaseCount, privacy: .public) target=\(targetDate.timeIntervalSince1970, privacy: .public) deltaMs=\(deltaMs, privacy: .public) advanced=\(didAdvance, privacy: .public) newPhase=\(result.isBreak ? "B" : "F", privacy: .public)\(result.currentSession, privacy: .public)")
+        }
+        return result
+    }
+
+    /// Lógica pura de `effective(at:)`, sin side effects ni logs.
+    private func computeEffective(at now: Date) -> Self {
         // Sin schedule (pausa, reward, free mode) → estado original
         guard isRunning,
               !isFreeMode,

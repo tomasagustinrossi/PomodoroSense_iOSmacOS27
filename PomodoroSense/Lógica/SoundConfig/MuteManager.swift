@@ -1,3 +1,11 @@
+//
+//  MuteManager.swift
+//  PomodoroSense
+//
+//  Created by Tomas Rossi on 17/11/2026.
+//
+
+
 import Foundation
 import SwiftUI
 import Combine
@@ -36,6 +44,7 @@ struct MuteButtonView: View {
     var activeColor: Color
     var mutedColor: Color = Color.gray.opacity(0.35)
     var size: CGFloat = 16
+    var frameSize: CGFloat = 44
     
     var body: some View {
         Button {
@@ -46,11 +55,12 @@ struct MuteButtonView: View {
                 .font(.system(size: size, weight: .bold))
                 .foregroundColor(muteManager.isMuted ? mutedColor : activeColor)
                 .contentTransition(.symbolEffect(.replace))
-                .frame(width: 44, height: 44)
+                .frame(width: frameSize, height: frameSize)
                 .contentShape(Rectangle())
         }
         .buttonStyle(.pressable)
         .accessibilityLabel(muteManager.isMuted ? "Unmute" : "Mute")
+        .help(muteManager.isMuted ? "Unmute" : "Mute")
         .animation(.easeInOut(duration: 0.2), value: muteManager.isMuted)
     }
 }

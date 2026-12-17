@@ -51,7 +51,7 @@ struct TimerViewModelBackgroundTests {
             // desde UserDefaults.standard (leftover de un test anterior que dejó
             // una sesión corriendo). El test debe arrancar desde cero.
             TimerViewModel.clearPersistedSessionKeys()
-            let vm = TimerViewModel()
+        _ = TimerViewModel()
             // isRunning = false porque acabamos de limpiar.
     }
 

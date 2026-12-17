@@ -253,7 +253,6 @@ struct OwnedItemsView: View {
     private var heroStage: some View {
         if let item = currentItem {
             let tint = item.category.tier.tintColor
-            let preview = isPreview(item)
 
             GeometryReader { geo in
                 let heroSize = min(340, geo.size.width * 0.72)
@@ -281,7 +280,7 @@ struct OwnedItemsView: View {
                     Ellipse()
                         .fill(
                             RadialGradient(
-                                colors: [tint.opacity(preview ? 0.08 : 0.16), .clear],
+                                colors: [tint.opacity(0.16), .clear],
                                 center: .center,
                                 startRadius: 0,
                                 endRadius: 160
@@ -296,7 +295,7 @@ struct OwnedItemsView: View {
                     Circle()
                         .fill(
                             RadialGradient(
-                                colors: [tint.opacity(preview ? 0.07 : 0.15), .clear],
+                                colors: [tint.opacity(0.15), .clear],
                                 center: .center,
                                 startRadius: 0,
                                 endRadius: heroSize * 0.6
@@ -310,7 +309,7 @@ struct OwnedItemsView: View {
                         item: item,
                         size: heroSize,
                         autoRotate: true,
-                        tint: preview ? tint.opacity(0.6) : tint,
+                        tint: tint,
                         depth: 18
                     )
                     .matchedGeometryEffect(
@@ -325,7 +324,7 @@ struct OwnedItemsView: View {
                         Text(item.displayName)
                             .font(.system(size: 14, weight: .bold))
                             .tracking(3)
-                            .foregroundColor(preview ? stageDim : .white)
+                            .foregroundColor(.white)
                             .contentTransition(.opacity)
 
                         // Categoría con dos líneas finas a los costados
@@ -346,20 +345,12 @@ struct OwnedItemsView: View {
                         if !item.description.isEmpty {
                             Text(item.description)
                                 .font(.system(size: 11, weight: .medium))
-                                .foregroundColor(preview ? stageDim.opacity(0.8) : .white.opacity(0.65))
+                                .foregroundColor(.white.opacity(0.65))
                                 .multilineTextAlignment(.center)
                                 .lineLimit(2)
                                 .frame(maxWidth: 280)
                                 .padding(.top, 6)
                                 .contentTransition(.opacity)
-                        }
-
-                        if preview {
-                            Text("PREVIEW — NOT OWNED")
-                                .font(.system(size: 7, weight: .heavy))
-                                .tracking(1.5)
-                                .foregroundColor(stageDim.opacity(0.5))
-                                .padding(.top, 2)
                         }
                     }
                     .padding(.bottom, 8)
@@ -498,7 +489,6 @@ struct OwnedItemsView: View {
 
     private func listRow(_ item: any ShopItem, index: Int) -> some View {
         let isSelected = index == currentIndex
-        let preview = isPreview(item)
         let tint = item.category.tier.tintColor
 
         return Button {
@@ -514,7 +504,7 @@ struct OwnedItemsView: View {
                     item: item,
                     size: 32,
                     autoRotate: false,
-                    tint: preview ? tint.opacity(0.5) : tint,
+                    tint: tint,
                     depth: 4
                 )
 
@@ -532,12 +522,7 @@ struct OwnedItemsView: View {
 
                 Spacer()
 
-                if preview {
-                    Text("PREVIEW")
-                        .font(.system(size: 7, weight: .heavy))
-                        .tracking(0.5)
-                        .foregroundColor(stageDim.opacity(0.5))
-                } else if isSelected {
+                if isSelected {
                     Image(systemName: "checkmark")
                         .font(.system(size: 11, weight: .bold))
                         .foregroundColor(tint)
@@ -564,10 +549,5 @@ struct OwnedItemsView: View {
                 .foregroundColor(stageDim)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-    }
-
-    // MARK: - Helpers
-    private func isPreview(_ item: any ShopItem) -> Bool {
-        !wallet.purchasedItemIds.contains(item.id)
     }
 }

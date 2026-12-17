@@ -166,7 +166,10 @@ struct Model3DView: View {
     @State private var pitch: Double = 0.18
     @State private var startYaw: Double?
     @State private var startPitch: Double?
+    
+    // Control de interacción y temporizador de reanudación
     @State private var hasInteracted = false
+    @State private var resumeRotationTask: Task<Void, Never>? = nil
 
     private let maxPitch: Double = 0.6
     private var spec: Model3DSpec { Model3DSpec(visual: visual, category: category) }
@@ -176,18 +179,24 @@ struct Model3DView: View {
                          autoRotate: autoRotate && !hasInteracted)
             .frame(width: size, height: size)
             .contentShape(Rectangle())
-            .allowsHitTesting(interactive)      // si no es interactivo, el tap llega al Button padre
+            .allowsHitTesting(interactive)
             .gesture(interactive ? dragGesture : nil)
             .onChange(of: spec) { _, _ in
+                // Si cambia el ítem, reseteamos el ángulo y la rotación
                 yaw = straight ? 0 : -0.55
                 pitch = straight ? 0 : 0.18
                 hasInteracted = false
+                resumeRotationTask?.cancel()
             }
             .onAppear {
                 if straight {
                     yaw = 0
                     pitch = 0
                 }
+            }
+            .onDisappear {
+                // Limpieza de memoria si el usuario cambia de vista
+                resumeRotationTask?.cancel()
             }
     }
 
@@ -200,7 +209,12 @@ struct Model3DView: View {
                 let p = (startPitch ?? 0) + Double(value.translation.height) * 0.008
                 pitch = min(max(p, -maxPitch), maxPitch)
             }
-            .onEnded { _ in startYaw = nil; startPitch = nil }
+            .onEnded { _ in
+                startYaw = nil
+                startPitch = nil
+                // 🚀 Rotación resumida al instante
+                hasInteracted = false
+            }
     }
 }
 
@@ -229,23 +243,38 @@ private struct Model3DSceneView: PlatformViewRepresentable {
         view.backgroundColor = .clear
         view.allowsCameraControl = false
         view.antialiasingMode = .multisampling4X
-        let (scene, rig) = Model3DFactory.makeRig()
-        view.scene = scene
-        ctx.coordinator.rig = rig
+        view.isPlaying = false          
         return view
     }
 
     private func update(_ view: SCNView, _ ctx: Context) {
         let c = ctx.coordinator
+        
+        // 🚀 Si la vista aún no tiene tamaño, no creamos nada.
+        let hasValidSize = view.bounds.width > 1 && view.bounds.height > 1
+        guard hasValidSize else {
+            view.isPlaying = false
+            view.rendersContinuously = false
+            return
+        }
+        
+        // 🚀 Crear la escena recién ahora, no en make()
+        if c.rig == nil {
+            let (scene, rig) = Model3DFactory.makeRig()
+            view.scene = scene
+            c.rig = rig
+            c.spec = spec
+            rig.setContent(Model3DFactory.makeContent(spec))
+        }
+        
         guard let rig = c.rig else { return }
-
-        // Si cambia el item (p. ej. al navegar la colección) se reconstruye el contenido.
+        
         if c.spec != spec {
             c.spec = spec
             rig.setContent(Model3DFactory.makeContent(spec))
         }
         rig.outer.eulerAngles = vec3(pitch, yaw, 0)
-
+        
         if autoRotate {
             if rig.spin.action(forKey: "spin") == nil {
                 rig.spin.runAction(.repeatForever(
@@ -254,7 +283,8 @@ private struct Model3DSceneView: PlatformViewRepresentable {
         } else {
             rig.spin.removeAction(forKey: "spin")
         }
-        // Las vistas estáticas (grids) no gastan GPU: solo se redibujan al cambiar.
+        
+        view.isPlaying = autoRotate
         view.rendersContinuously = autoRotate
     }
 

@@ -432,8 +432,6 @@ struct ShopView: View {
         // Arrastrar el item dentro de la card: solo en gold (como era originalmente).
         // En bronze/silver el 3D no intercepta toques → toda la card responde al clic.
         let canInteract = item.category == .gold
-        // Antes del modo gold, bronze se ve plano.
-        let isFlat = !rotates && item.category == .bronze
 
         return Button {
             Haptics.selection()
@@ -460,7 +458,7 @@ struct ShopView: View {
                         size: 70,
                         autoRotate: rotates,
                         interactive: canInteract,
-                        flat: isFlat,
+                        flat: true,
                         dimmed: owned
                     )
                     .frame(maxWidth: .infinity)

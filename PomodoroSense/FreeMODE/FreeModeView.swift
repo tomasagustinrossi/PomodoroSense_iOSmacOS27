@@ -160,8 +160,8 @@ struct FreeModeView: View {
             .buttonStyle(.pressable)
             // HIG: la respuesta háptica se dispara con el cambio de estado, no con el tap
             .onChange(of: viewModel.isRunning) { _, running in
-                Haptics.impact(running ? .medium : .soft, intensity: 0.85)
-            }
+                        Haptics.impact(running ? .medium : .soft, intensity: 0.85)
+                    }
 
             if viewModel.elapsed > 0 {
                 HStack(spacing: 16) {
@@ -257,14 +257,7 @@ struct FreeModeView: View {
 
     private var audioSummary: String {
         let noise = AmbientSound.from(id: viewModel.noiseId).displayName
-        let freq: String
-        switch viewModel.freqId {
-        case 1: freq = "40 HZ"
-        case 2: freq = "15 HZ"
-        case 3: freq = "10 HZ"
-        case 4: freq = "6 HZ"
-        default: freq = ""
-        }
+        let freq = BrainwaveFreq.from(backendId: viewModel.freqId).shortLabel
         if freq.isEmpty { return noise }
         return "\(freq) · \(noise)"
     }

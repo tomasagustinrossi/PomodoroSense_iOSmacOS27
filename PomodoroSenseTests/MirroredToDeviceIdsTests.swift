@@ -74,27 +74,4 @@ struct MirroredToDeviceIdsTests {
         let record = try decoder.decode(PomodoroSessionRecord.self, from: json)
         #expect(record.mirroredToDeviceIds.isEmpty)
     }
-
-    @Test("isRemoteOnly true cuando no es mío ni compartido")
-    func isRemoteOnlyTrue() {
-        let me = UUID()
-        let other = UUID()
-        let r = makeRecord(owner: other, mirroredTo: [])
-        #expect(r.isRemoteOnly(forMyPeerId: me) == true)
-    }
-
-    @Test("isRemoteOnly false cuando es mío")
-    func isRemoteOnlyFalseWhenMine() {
-        let me = UUID()
-        let r = makeRecord(owner: me, mirroredTo: [])
-        #expect(r.isRemoteOnly(forMyPeerId: me) == false)
-    }
-
-    @Test("isRemoteOnly false cuando fui co-dueño (compartido)")
-    func isRemoteOnlyFalseWhenShared() {
-        let me = UUID()
-        let other = UUID()
-        let r = makeRecord(owner: other, mirroredTo: [me])
-        #expect(r.isRemoteOnly(forMyPeerId: me) == false)
-    }
 }

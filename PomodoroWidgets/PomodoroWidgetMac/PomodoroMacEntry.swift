@@ -5,12 +5,6 @@
 //  Created by Tomas Rossi on 12/10/2026.
 //
 
-
-//
-//  PomodoroMacWidget.swift
-//  PomodoroMacWidget
-//
-
 import WidgetKit
 import SwiftUI
 

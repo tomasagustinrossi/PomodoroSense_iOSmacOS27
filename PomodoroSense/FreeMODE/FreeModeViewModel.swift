@@ -3,10 +3,17 @@ import Combine
 #if os(iOS) && canImport(ActivityKit)
 import ActivityKit
 #endif
+import OSLog
 
 @MainActor
 final class FreeModeViewModel: NSObject, ObservableObject {
+    
+    private let freeModeLogger = Logger(
+        subsystem: Bundle.main.bundleIdentifier ?? "com.tomiirossi.PomodoroSense",
+        category: "FreeMode"
+    )
 
+    
     @Published private(set) var isRunning = false
     @Published private(set) var elapsed: TimeInterval = 0
     @Published private(set) var sessions: [FreeModeSession] = []
@@ -14,7 +21,11 @@ final class FreeModeViewModel: NSObject, ObservableObject {
     @Published var noiseId: Int = 0
     @Published var freqId: Int = 0
     @Published private(set) var currentTheme: PomodoroTheme = ThemeManager.getTheme(for: 0)
-
+    
+    
+    #if os(iOS) && canImport(ActivityKit)
+    private var currentActivityId: String?
+    #endif
     private var ticker: Timer?
     private var startReferenceDate: Date?
     private var sessionStartedAt: Date?
@@ -23,10 +34,8 @@ final class FreeModeViewModel: NSObject, ObservableObject {
     private let sessionsKey = "freeMode.sessions"
     private let defaults: UserDefaults
     private static let minSessionDuration: TimeInterval = 1 * 60
+    private let logEffective = Logger(subsystem: "com.tomiirossi.PomodoroSense", category: "Effective")
 
-#if os(iOS) && canImport(ActivityKit)
-private var currentActivityId: String?
-#endif
 private var localCommandObserver: NSObjectProtocol?
 
     init(defaults: UserDefaults = .standard) {
@@ -90,7 +99,7 @@ private var localCommandObserver: NSObjectProtocol?
     func pauseTimer() {
         guard isRunning else { return }
         if let ref = startReferenceDate {
-            accumulatedElapsed += Date().timeIntervalSince(ref)
+            accumulatedElapsed += max(0, Date().timeIntervalSince(ref))
         }
         startReferenceDate = nil
         isRunning = false
@@ -162,9 +171,11 @@ private var localCommandObserver: NSObjectProtocol?
         ticker = nil
     }
 
+    
     private func tick() {
         guard isRunning, let ref = startReferenceDate else { return }
-        elapsed = accumulatedElapsed + Date().timeIntervalSince(ref)
+        let delta = max(0, Date().timeIntervalSince(ref))
+        elapsed = accumulatedElapsed + delta
     }
 
     var formattedElapsed: String {
@@ -224,7 +235,8 @@ private var localCommandObserver: NSObjectProtocol?
 
     /// Tiempo transcurrido "en vivo" (acumulado + tramo en curso), sin depender del ticker.
     private var currentElapsed: TimeInterval {
-        accumulatedElapsed + (startReferenceDate.map { Date().timeIntervalSince($0) } ?? 0)
+        let delta = startReferenceDate.map { max(0, Date().timeIntervalSince($0)) } ?? 0
+        return accumulatedElapsed + delta
     }
 
     /// `targetDate` de Free Mode: ahora + 24h - transcurrido.
@@ -271,7 +283,9 @@ private var localCommandObserver: NSObjectProtocol?
             )
             currentActivityId = activity.id
         } catch {
-            print("Error starting Free Mode LA: \(error)")
+            #if DEBUG
+            print("❌ [Free LA] Error starting: \(error)")
+            #endif
         }
         #endif
     }

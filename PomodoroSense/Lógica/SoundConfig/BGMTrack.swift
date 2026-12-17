@@ -8,6 +8,8 @@ final class BGMTrack {
     private var startTask: Task<Void, Never>?
     private(set) var currentTrack: BGM?
     
+    var isMuted: Bool = false
+    
     let volumeKey: String
     let defaultVolume: Float
     
@@ -19,29 +21,48 @@ final class BGMTrack {
     /// Reproduce una canción en loop. Si ya está sonando la misma, la reanuda si estaba pausada.
     func play(_ track: BGM) {
             if currentTrack == track, let p = player {
-                if !p.isPlaying { p.play() }
+                if !p.isPlaying && !isMuted { p.play() }   // 🚀 respeta mute
                 return
             }
+
             stopImmediate()
             currentTrack = track
 
             guard let url = Bundle.main.url(forResource: track.rawValue, withExtension: "mp3"),
-                  let p = try? AVAudioPlayer(contentsOf: url) else { return }
-            p.numberOfLoops = -1
-            p.volume = 0
-            player = p
+                  let p = try? AVAudioPlayer(contentsOf: url) else {
+                #if DEBUG
+                print("⚠️ BGM no encontrada: \(track.rawValue).mp3")
+                #endif
+                return
+            }
 
-            let volume = UserDefaults.standard.object(forKey: volumeKey) != nil
+            p.numberOfLoops = -1
+            let savedVolume = UserDefaults.standard.object(forKey: volumeKey) != nil
                 ? UserDefaults.standard.float(forKey: volumeKey)
                 : defaultVolume
+            p.volume = isMuted ? 0 : savedVolume   // 🚀 si está muteado, arranca en 0
+            player = p
 
             startTask = Task { [weak self] in
                 try? await AudioPlatform.activateSession(mixWithOthers: true)
                 guard !Task.isCancelled, let self, self.player === p else { return }
-                p.play()
-                p.setVolume(volume, fadeDuration: 1.5)
+                if !self.isMuted {                 // 🚀 solo reproduce si NO está muteado
+                    p.play()
+                    p.setVolume(savedVolume, fadeDuration: 1.5)
+                }
             }
-    }
+        }
+
+        func resume() {
+            guard !isMuted, let p = player, !p.isPlaying else { return }  // 🚀 respeta mute
+            let savedVolume = UserDefaults.standard.object(forKey: volumeKey) != nil
+                ? UserDefaults.standard.float(forKey: volumeKey)
+                : defaultVolume
+            p.play()
+            if p.volume == 0 {
+                p.setVolume(savedVolume, fadeDuration: 0.3)
+            }
+        }
     
     /// Fade-out suave y destrucción del player.
     func stop() {
@@ -72,11 +93,6 @@ final class BGMTrack {
     
     func pause() {
         player?.pause()
-    }
-    
-    func resume() {
-        guard let p = player, !p.isPlaying else { return }
-        p.play()
     }
     
     func setVolume(_ volume: Float) {

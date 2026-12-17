@@ -29,7 +29,7 @@ import Foundation
 enum DebugUserData {
 
     /// Flag manual. `false` → se usan los datos reales persistidos en la app.
-    static let debugOverrideActive: Bool = true
+    static let debugOverrideActive: Bool = false
     
     /// Detecta si se están ejecutando tests unitarios para no alterar el entorno de pruebas.
     static var isRunningTests: Bool {
@@ -45,12 +45,12 @@ enum DebugUserData {
     // MARK: - Wallet
 
     /// nil = no toca el valor persistido.
-    static let bronze: Int? = 1000
-    static let silver: Int? = 500
-    static let gold:   Int? = 500
+    static let bronze: Int? = 0
+    static let silver: Int? = 0
+    static let gold:   Int? = 0
 
     /// Tiers desbloqueados. nil = no toca.
-    static let unlockedTiers: Set<CurrencyTier>? = [.bronze, .silver, .gold]
+    static let unlockedTiers: Set<CurrencyTier>? = []
     
     /// ⚠️ NUEVO: Si es true, borra TODOS los datos guardados en UserDefaults
     /// (wallet, records, objetivos, items comprados, sesión en curso) antes de
@@ -74,18 +74,18 @@ enum DebugUserData {
     // MARK: - Records de sesiones
 
     /// Si true, borra los records existentes e inyecta sesiones de prueba.
-    static let injectRecords: Bool = true
+    static let injectRecords: Bool = false
 
     /// Días hacia atrás a cubrir.
-    static let recordsDaysBack: Int = 30
+    static let recordsDaysBack: Int = 0
 
     /// Sesiones completadas por día (focus 30 min cada una).
-    static let sessionsPerDay: Int = 2
+    static let sessionsPerDay: Int = 0
     static var recordsPerDay: Int { sessionsPerDay }
-    static let recordFocusMinutes: Int = 30
+    static let recordFocusMinutes: Int = 0
 
     /// Calidad promedio asignada a los records (1 a 5).
-    static let averageQuality: Int = 2
+    static let averageQuality: Int = 1
 
     /// Probabilidad (0.0 a 1.0) de que un día tenga sesiones.
     /// 1.0 = racha perfecta todos los días. 0.8 = algún gap.

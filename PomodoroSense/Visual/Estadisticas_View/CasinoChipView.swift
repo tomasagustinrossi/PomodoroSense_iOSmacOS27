@@ -70,5 +70,6 @@ struct CasinoChipView: View {
         .frame(width: size, height: size)
         .shadow(color: .black.opacity(0.35), radius: 2, x: 0, y: 1.5)
         .shadow(color: tint.opacity(0.35), radius: 5, x: 0, y: 0)
+        .accessibilityHidden(true)
     }
 }

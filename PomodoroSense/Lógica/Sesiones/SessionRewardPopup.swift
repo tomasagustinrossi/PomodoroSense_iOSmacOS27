@@ -5,18 +5,6 @@
 
 import SwiftUI
 
-struct FallingChip: Identifiable {
-    let id = UUID()
-    let startX: CGFloat
-    let startY: CGFloat
-    let endY: CGFloat
-    let size: CGFloat
-    let rotation: Double
-    let delay: Double
-    let duration: Double
-    let color: Color
-}
-
 struct SessionRewardPopup: View {
     let payload: SessionRewardPayload
 
@@ -164,6 +152,8 @@ struct SessionRewardPopup: View {
         .background(
             Capsule().fill(tint.opacity(0.1))
         )
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel("\(amount) \(label.lowercased())")   // ← label, no tier
     }
 
     private var streakRow: some View {

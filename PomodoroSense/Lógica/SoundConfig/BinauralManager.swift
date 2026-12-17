@@ -12,6 +12,12 @@ final class BinauralManager {
     private var pauseTask: Task<Void, Never>?
 
     private(set) var isPlaying = false
+    
+    /// Silencia o restaura el binaural sin detener el motor.
+    func applyMute(_ muted: Bool) {
+        renderer.setMasterFadeDuration(0.15)
+        renderer.targetMasterGain = muted ? 0 : (isPlaying ? 1 : 0)
+    }
 
     func play(
         noiseId: Int,
